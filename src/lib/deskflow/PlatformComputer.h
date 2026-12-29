@@ -10,6 +10,8 @@
 
 #include "deskflow/IPlatformComputer.h"
 
+#include <mutex>
+
 //! Base computer implementation
 /*!
 This computer implementation is the superclass of all other computer
@@ -25,6 +27,11 @@ public:
   // IComputer overrides
   void *getEventTarget() const override = 0;
   bool getClipboard(ClipboardID id, IClipboard *) const override = 0;
+  MonitorTopology getMonitorTopology() const override
+  {
+    std::scoped_lock lock(m_topologyMutex);
+    return m_monitorTopology;
+  }
   void getShape(int32_t &x, int32_t &y, int32_t &width, int32_t &height) const override = 0;
   void getCursorPos(int32_t &x, int32_t &y) const override = 0;
 
@@ -79,6 +86,12 @@ public:
   bool isPrimary() const override = 0;
 
 protected:
+  void setMonitorTopology(MonitorTopology topology)
+  {
+    std::scoped_lock lock(m_topologyMutex);
+    m_monitorTopology = std::move(topology);
+  }
+
   //! Update mouse buttons
   /*!
   Subclasses must implement this method to update their internal mouse
@@ -103,4 +116,8 @@ protected:
 
   // Delta for a "click"
   static const auto s_scrollDelta = 120;
+
+private:
+  mutable std::mutex m_topologyMutex;
+  MonitorTopology m_monitorTopology;
 };

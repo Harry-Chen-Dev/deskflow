@@ -8,6 +8,9 @@
 
 #include "platform/OSXComputer.h"
 
+#include <algorithm>
+#include <cmath>
+
 #include "arch/Arch.h"
 #include "arch/ArchException.h"
 #include "base/Event.h"
@@ -1332,11 +1335,41 @@ bool OSXComputer::updateComputerShape()
   }
 
   // get smallest rect enclosing all display rects
-  CGRect totalBounds = CGRectZero;
+  MonitorTopology topology;
+  CGRect totalBounds = CGRectNull;
   for (CGDisplayCount i = 0; i < displayCount; ++i) {
     CGRect bounds = CGDisplayBounds(displays[i]);
     totalBounds = CGRectUnion(totalBounds, bounds);
+    if (bounds.size.width <= 0 || bounds.size.height <= 0) {
+      continue;
+    }
+    auto &m = topology.monitors.emplace_back();
+    m.x = static_cast<int32_t>(bounds.origin.x);
+    m.y = static_cast<int32_t>(bounds.origin.y);
+    m.width = static_cast<int32_t>(bounds.size.width);
+    m.height = static_cast<int32_t>(bounds.size.height);
+    const auto size = CGDisplayScreenSize(displays[i]);
+    m.widthMm = size.width > 0 && size.width <= 3000 ? std::lround(size.width) : 0;
+    m.heightMm = size.height > 0 && size.height <= 2000 ? std::lround(size.height) : 0;
+    if (auto mode = CGDisplayCopyDisplayMode(displays[i])) {
+      const auto scale = std::lround(CGDisplayModeGetPixelWidth(mode) * 1000. / bounds.size.width);
+      CGDisplayModeRelease(mode);
+      if (scale > 0 && scale <= UINT16_MAX) {
+        m.scaleMilli = static_cast<uint16_t>(scale);
+      }
+    }
+    m.isPrimary = displays[i] == CGMainDisplayID();
+    auto estimateDpi = [](int32_t units, uint32_t mm, uint32_t minimum) -> uint32_t {
+      if (mm < minimum || units < 0.5 * mm || units > 40. * mm) {
+        return 72;
+      }
+      return static_cast<uint32_t>(std::lround(units * 25.4 / mm));
+    };
+    m.dpiX = estimateDpi(m.width, m.widthMm, 100);
+    m.dpiY = estimateDpi(m.height, m.heightMm, 60);
   }
+
+  setMonitorTopology(std::move(topology));
 
   // get shape of default computer
   m_x = (int32_t)totalBounds.origin.x;

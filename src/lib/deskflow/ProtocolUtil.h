@@ -64,6 +64,9 @@ public:
   */
   static bool readf(deskflow::IStream *, const char *fmt, ...);
 
+  //! Read a single length-prefixed binary string occupying the rest of a packet.
+  static bool readPayload(deskflow::IStream *stream, uint32_t limit, std::string &payload);
+
 private:
   static void vwritef(deskflow::IStream *, const char *fmt, uint32_t size, va_list);
   static void vreadf(deskflow::IStream *, const char *fmt, va_list);

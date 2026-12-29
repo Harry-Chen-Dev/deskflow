@@ -55,6 +55,16 @@ Server::Server(ServerConfig &config, PrimaryClient *primaryClient, deskflow::Com
 
   std::string primaryName = getName(primaryClient);
 
+  if (const auto *value = std::getenv("DESKFLOW_MOUSE_ADJUSTMENT")) {
+    char *end = nullptr;
+    const double factor = std::strtod(value, &end);
+    if (end != value && !*end && std::isfinite(factor) && std::abs(factor) <= 1.e6) {
+      m_mouseAdjustment = factor;
+    } else {
+      LOG_WARN("invalid DESKFLOW_MOUSE_ADJUSTMENT");
+    }
+  }
+
   // clear clipboards
   for (auto &clipboard : m_clipboards) {
     clipboard.m_clipboardOwner = primaryName;
@@ -448,6 +458,7 @@ void Server::switchComputer(BaseClientProxy *dst, int32_t x, int32_t y, bool for
   // record new position
   m_x = x;
   m_y = y;
+  m_mouseRemX = m_mouseRemY = 0.;
   m_xDelta = 0;
   m_yDelta = 0;
   m_xDelta2 = 0;
@@ -489,6 +500,9 @@ void Server::switchComputer(BaseClientProxy *dst, int32_t x, int32_t y, bool for
 
     // cut over
     m_active = dst;
+    if (dst != m_primaryClient) {
+      updateMouseScaling();
+    }
 
     // increment enter sequence number
     ++m_seqNum;
@@ -1155,6 +1169,10 @@ void Server::handleShapeChanged(BaseClientProxy *client)
     m_y = y;
   }
 
+  if (m_active != m_primaryClient && (client == m_active || client == m_primaryClient)) {
+    updateMouseScaling();
+  }
+
   // handle resolution change to primary computer
   if (client == m_primaryClient) {
     if (client == m_active) {
@@ -1711,22 +1729,26 @@ bool Server::onMouseMovePrimary(int32_t x, int32_t y)
   return false;
 }
 
+void Server::updateMouseScaling()
+{
+  // Cache the snapshots on switch and shape changes, outside the high-rate motion path.
+  m_mouseRemX = m_mouseRemY = 0.;
+  const auto source = m_primaryClient->getMonitorTopology();
+  m_destinationTopology = m_active->getMonitorTopology();
+  int32_t cx, cy;
+  m_primaryClient->getCursorCenter(cx, cy);
+  m_sourceDensity = source.monitors.empty() ? std::pair{0., 0.} : source.densityAt(cx, cy, m_scalingMode);
+  const auto [sx, sy] = m_destinationTopology.scaleFrom(m_sourceDensity, m_x, m_y, m_scalingMode);
+  LOG_DEBUG(
+      "monitors source=%zu at %d,%d destination=%zu at %d,%d scaleX=%.4f scaleY=%.4f",
+      source.monitors.size(), cx, cy, m_destinationTopology.monitors.size(), m_x, m_y, sx * m_mouseAdjustment,
+      sy * m_mouseAdjustment
+  );
+}
+
 void Server::onMouseMoveSecondary(int32_t dx, int32_t dy)
 {
   LOG_VERBOSE("mouse move on secondary: %+d,%+d", dx, dy);
-
-  // TODO: move this to client side and use a qt setting or cli arg instead of env var.
-  const static auto adjustEnv = "DESKFLOW_MOUSE_ADJUSTMENT";
-  if (const char *envVal = std::getenv(adjustEnv); envVal) {
-    try {
-      double multiplier = std::stod(envVal);
-      dx = static_cast<int32_t>(std::round(dx * multiplier));
-      dy = static_cast<int32_t>(std::round(dy * multiplier));
-      LOG_VERBOSE("adjusted mouse x %.2f: %+d,%+d", multiplier, dx, dy);
-    } catch (const std::exception &e) {
-      LOG_ERR("invalid %s value: %s", adjustEnv, e.what());
-    }
-  }
 
   // mouse move on secondary (client's) computer
   assert(m_active != nullptr);
@@ -1743,9 +1765,17 @@ void Server::onMouseMoveSecondary(int32_t dx, int32_t dy)
   // have no idea where it really is.
   if (m_relativeMoves && isLockedToComputerServer()) {
     LOG_VERBOSE("relative move on %s by %d,%d", getName(m_active).c_str(), dx, dy);
-    m_active->mouseRelativeMove(dx, dy);
+    // Preserve the existing user adjustment independently of absolute DPI correction.
+    auto adjust = [this](int32_t d) {
+      return static_cast<int32_t>(std::clamp(std::round(d * m_mouseAdjustment), -1.e9, 1.e9));
+    };
+    m_active->mouseRelativeMove(adjust(dx), adjust(dy));
     return;
   }
+
+  const auto [sx, sy] = m_destinationTopology.scaleFrom(m_sourceDensity, m_x, m_y, m_scalingMode);
+  dx = scaleMouseDelta(dx, sx * m_mouseAdjustment, m_mouseRemX);
+  dy = scaleMouseDelta(dy, sy * m_mouseAdjustment, m_mouseRemY);
 
   // save old position
   const int32_t xOld = m_x;

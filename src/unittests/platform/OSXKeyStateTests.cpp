@@ -10,9 +10,7 @@
 
 #include "base/EventQueue.h"
 
-#define SHIFT_ID_L kKeyShift_L
-#define SHIFT_ID_R kKeyShift_R
-#define SHIFT_BUTTON 57
+#include <IOKit/hidsystem/IOHIDLib.h>
 #define A_CHAR_ID 0x00000061
 #define A_CHAR_BUTTON 001
 
@@ -62,17 +60,25 @@ void OSXKeyStateTests::fakePollShift()
   OSXKeyState keyState(&eventQueue, keyMap, {"en"}, true);
   keyState.updateKeyMap();
 
-  keyState.fakeKeyDown(SHIFT_ID_L, 0, 1, "en");
-  QVERIFY(isKeyPressed(keyState, SHIFT_BUTTON));
-
-  keyState.fakeKeyUp(1);
-  QVERIFY(!isKeyPressed(keyState, SHIFT_BUTTON));
-
-  keyState.fakeKeyDown(SHIFT_ID_R, 0, 2, "en");
-  QVERIFY(isKeyPressed(keyState, SHIFT_BUTTON));
-
-  keyState.fakeKeyUp(2);
-  QVERIFY(!isKeyPressed(keyState, SHIFT_BUTTON));
+  // NX_FLAGSCHANGED preserves the side in the HID flags. Carbon GetKeys can
+  // report both sides as left Shift, and another event can reset it before a fixed sleep ends.
+  auto hasShift = [](CGEventFlags side) {
+    const auto flags = CGEventSourceFlagsState(kCGEventSourceStateHIDSystemState);
+    return (flags & (kCGEventFlagMaskShift | NX_DEVICELSHIFTKEYMASK | NX_DEVICERSHIFTKEYMASK)) ==
+           (side ? (kCGEventFlagMaskShift | side) : 0);
+  };
+  for (auto [key, side] :
+       {std::pair{kKeyShift_L, NX_DEVICELSHIFTKEYMASK}, std::pair{kKeyShift_R, NX_DEVICERSHIFTKEYMASK}}) {
+    keyState.fakeKeyDown(key, 0, 1, "en");
+    QDeadlineTimer deadline(500);
+    while (!hasShift(side) && !deadline.hasExpired()) {
+      QThread::usleep(250);
+    }
+    const bool pressed = !deadline.hasExpired();
+    keyState.fakeKeyUp(1);
+    QVERIFY(QTest::qWaitFor([&] { return hasShift(0); }, 500));
+    QVERIFY(pressed);
+  }
 }
 
 void OSXKeyStateTests::fakePollChar()

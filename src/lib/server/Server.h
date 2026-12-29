@@ -14,6 +14,7 @@
 #include "deskflow/Clipboard.h"
 #include "deskflow/ClipboardTypes.h"
 #include "deskflow/KeyTypes.h"
+#include "deskflow/MonitorTopology.h"
 #include "deskflow/MouseTypes.h"
 #include "server/Config.h"
 
@@ -334,6 +335,7 @@ private:
   void onMouseDown(ButtonID);
   void onMouseUp(ButtonID);
   bool onMouseMovePrimary(int32_t x, int32_t y);
+  void updateMouseScaling();
   void onMouseMoveSecondary(int32_t dx, int32_t dy);
   void onMouseWheel(int32_t xDelta, int32_t yDelta);
 
@@ -458,6 +460,12 @@ private:
 
   // relative mouse move option
   bool m_relativeMoves = false;
+  const DpiScalingMode m_scalingMode = dpiScalingMode();
+  double m_mouseAdjustment = 1.;
+  double m_mouseRemX = 0.;
+  double m_mouseRemY = 0.;
+  std::pair<double, double> m_sourceDensity{};
+  MonitorTopology m_destinationTopology;
 
   // flag whether or not we have broadcasting enabled and the computers to
   // which we should send broadcasted keys.

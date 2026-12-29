@@ -82,6 +82,17 @@ void ProtocolUtil::writef(deskflow::IStream *stream, const char *fmt, ...)
   va_end(args);
 }
 
+bool ProtocolUtil::readPayload(deskflow::IStream *stream, uint32_t limit, std::string &payload)
+{
+  const auto size = stream->getSize();
+  uint32_t length = 0;
+  if (size < 4 || size - 4 > limit || !readf(stream, "%4i", &length) || length != size - 4) {
+    return false;
+  }
+  payload.resize(length);
+  return length == 0 || stream->read(payload.data(), length) == length;
+}
+
 bool ProtocolUtil::readf(deskflow::IStream *stream, const char *fmt, ...)
 {
   bool result = false;

@@ -70,6 +70,13 @@ App *createApp(const CoreArgParser &parser, EventQueue &events, const QString &p
 int main(int argc, char **argv)
 {
 #if defined(Q_OS_WIN)
+  // Also cover executables launched without an embedded DPI manifest.
+  if (auto user32 = GetModuleHandleW(L"user32.dll")) {
+    using SetAwareness = BOOL(WINAPI *)(DPI_AWARENESS_CONTEXT);
+    if (auto setAwareness = reinterpret_cast<SetAwareness>(GetProcAddress(user32, "SetProcessDpiAwarenessContext"))) {
+      setAwareness(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    }
+  }
   ArchMiscWindows::setInstanceWin32(GetModuleHandle(nullptr));
 #endif
 

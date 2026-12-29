@@ -29,6 +29,7 @@
 #include "platform/MSWindowsScreenSaver.h"
 
 #include <Shlobj.h>
+#include <shellscalingapi.h>
 #include <algorithm>
 #include <comutil.h>
 #include <string.h>
@@ -947,6 +948,7 @@ bool MSWindowsComputer::onEvent(HWND, UINT msg, WPARAM wParam, LPARAM lParam, LR
     return 0; // message processed
   }
 
+  case WM_DPICHANGED:
   case WM_DISPLAYCHANGE:
     return onDisplayChange();
 
@@ -1318,11 +1320,11 @@ bool MSWindowsComputer::onDisplayChange()
   // computer resolution may have changed.  save old shape.
   int32_t xOld = m_x, yOld = m_y, wOld = m_w, hOld = m_h;
 
-  // update shape
+  const auto previous = getMonitorTopology();
   updateComputerShape();
 
-  // do nothing if resolution hasn't changed
-  if (xOld != m_x || yOld != m_y || wOld != m_w || hOld != m_h) {
+  // A monitor can change scale or move without changing the desktop bounds.
+  if (xOld != m_x || yOld != m_y || wOld != m_w || hOld != m_h || previous.monitors != getMonitorTopology().monitors) {
     if (m_isPrimary) {
       if (!m_isOnComputer) {
         LOG_VERBOSE("centering cursor on display change: %+d, %+d", m_xCenter, m_yCenter);
@@ -1428,8 +1430,58 @@ bool MSWindowsComputer::ignore() const
   return (m_mark != m_markReceived);
 }
 
+namespace {
+struct MonitorEnumeration
+{
+  MonitorTopology topology;
+  using GetDpi = HRESULT(WINAPI *)(HMONITOR, MONITOR_DPI_TYPE, UINT *, UINT *);
+  GetDpi getDpi = nullptr;
+};
+
+BOOL CALLBACK collectMonitor(HMONITOR monitor, HDC, LPRECT, LPARAM param)
+{
+  auto &state = *reinterpret_cast<MonitorEnumeration *>(param);
+  MONITORINFOEXW info{};
+  info.cbSize = sizeof(info);
+  if (!GetMonitorInfoW(monitor, reinterpret_cast<MONITORINFO *>(&info))) {
+    return TRUE;
+  }
+  const auto &rect = info.rcMonitor;
+  auto &m = state.topology.monitors.emplace_back();
+  m.x = rect.left;
+  m.y = rect.top;
+  m.width = rect.right - rect.left;
+  m.height = rect.bottom - rect.top;
+  m.isPrimary = (info.dwFlags & MONITORINFOF_PRIMARY) != 0;
+
+  UINT dx = 0, dy = 0;
+  if (state.getDpi && SUCCEEDED(state.getDpi(monitor, MDT_EFFECTIVE_DPI, &dx, &dy)) && dx && dy) {
+    m.dpiX = dx;
+    m.dpiY = dy;
+    m.scaleMilli = static_cast<uint16_t>((dx * 1000 + 48) / 96);
+  }
+  if (auto dc = CreateDCW(L"DISPLAY", info.szDevice, nullptr, nullptr)) {
+    m.widthMm = std::max(0, GetDeviceCaps(dc, HORZSIZE));
+    m.heightMm = std::max(0, GetDeviceCaps(dc, VERTSIZE));
+    DeleteDC(dc);
+  }
+  return TRUE;
+}
+} // namespace
+
 void MSWindowsComputer::updateComputerShape()
 {
+  MonitorEnumeration state;
+  auto shcore = LoadLibraryExW(L"Shcore.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
+  if (shcore) {
+    state.getDpi = reinterpret_cast<MonitorEnumeration::GetDpi>(GetProcAddress(shcore, "GetDpiForMonitor"));
+  }
+  EnumDisplayMonitors(nullptr, nullptr, collectMonitor, reinterpret_cast<LPARAM>(&state));
+  if (shcore) {
+    FreeLibrary(shcore);
+  }
+  setMonitorTopology(std::move(state.topology));
+
   // get shape and center
   m_w = GetSystemMetrics(SM_CXVIRTUALSCREEN);
   m_h = GetSystemMetrics(SM_CYVIRTUALSCREEN);

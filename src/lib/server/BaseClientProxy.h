@@ -56,6 +56,10 @@ public:
   // IComputer
   void *getEventTarget() const override = 0;
   bool getClipboard(ClipboardID id, IClipboard *) const override = 0;
+  MonitorTopology getMonitorTopology() const override
+  {
+    return {};
+  }
   void getShape(int32_t &x, int32_t &y, int32_t &width, int32_t &height) const override = 0;
   void getCursorPos(int32_t &x, int32_t &y) const override = 0;
 

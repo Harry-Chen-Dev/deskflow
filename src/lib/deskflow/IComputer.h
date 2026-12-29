@@ -9,6 +9,7 @@
 #pragma once
 
 #include "deskflow/ClipboardTypes.h"
+#include "deskflow/MonitorTopology.h"
 
 class IClipboard;
 
@@ -42,6 +43,11 @@ public:
   true iff successful.
   */
   virtual bool getClipboard(ClipboardID id, IClipboard *) const = 0;
+
+  virtual MonitorTopology getMonitorTopology() const
+  {
+    return {};
+  }
 
   //! Get computer shape
   /*!
