@@ -42,7 +42,7 @@ add_library(server STATIC
   Server.h
 )
 
-target_link_libraries(server PUBLIC common)
+target_link_libraries(server PUBLIC common PRIVATE net)
 
 if(UNIX)
   target_link_libraries(server PUBLIC app)

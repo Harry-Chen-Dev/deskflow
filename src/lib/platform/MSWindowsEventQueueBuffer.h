@@ -20,7 +20,7 @@ class MSWindowsEventQueueBuffer : public IEventQueueBuffer
 {
 public:
   MSWindowsEventQueueBuffer(IEventQueue *events);
-  ~MSWindowsEventQueueBuffer() override = default;
+  ~MSWindowsEventQueueBuffer() override;
 
   // IEventQueueBuffer overrides
   void init() override
@@ -32,6 +32,7 @@ public:
   bool isEmpty() const override;
 
 private:
+  HANDLE m_deadline = nullptr;
   DWORD m_thread;
   UINT m_userEvent;
   MSG m_event;

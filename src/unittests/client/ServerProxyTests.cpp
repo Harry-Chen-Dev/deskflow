@@ -6,6 +6,8 @@
 
 #include "ServerProxyTests.h"
 
+#include "../deskflow/ManualTimerQueue.h"
+#include "arch/Arch.h"
 #include "base/Event.h"
 #include "base/IEventQueue.h"
 #include "client/Client.h"
@@ -13,6 +15,8 @@
 #include "deskflow/AppUtil.h"
 #include "deskflow/ProtocolTypes.h"
 #include "io/IStream.h"
+#include "server/ClientProxy1_9.h"
+#include <QScopeGuard>
 
 #include <QTest>
 
@@ -173,10 +177,25 @@ public:
     return static_cast<uint32_t>(bytesToRead);
   }
 
+  bool secure = false;
+  bool isSecureReady() const override
+  {
+    return secure;
+  }
+  void transferTo(FakeStream &peer)
+  {
+    for (const auto &packet : packets) {
+      peer.push(packet);
+    }
+    packets.clear();
+    written.clear();
+  }
+  std::vector<std::string> packets;
   QByteArray written;
   void write(const void *data, uint32_t n) override
   {
     written.append(static_cast<const char *>(data), n);
+    packets.emplace_back(static_cast<const char *>(data), n);
   }
 
   void flush() override
@@ -204,11 +223,7 @@ public:
 
   uint32_t getSize() const override
   {
-    size_t total = 0;
-    for (const auto &chunk : m_chunks) {
-      total += chunk.size();
-    }
-    return static_cast<uint32_t>(std::min<size_t>(total, UINT32_MAX));
+    return m_chunks.empty() ? 0 : static_cast<uint32_t>(m_chunks.front().size());
   }
 
 private:
@@ -257,9 +272,14 @@ public:
     m_addedEvents.emplace_back(std::move(event));
   }
 
-  EventQueueTimer *newTimer(double, void *) override
+  EventQueueTimer *newTimer(double seconds, void *) override
   {
-    return timer();
+    return &m_periodic[seconds];
+  }
+
+  bool tick(double seconds)
+  {
+    return dispatchEvent(Event(EventTypes::Timer, &m_periodic[seconds]));
   }
 
   EventQueueTimer *newOneShotTimer(double, void *) override
@@ -327,6 +347,7 @@ private:
   };
 
   int m_timerStorage = 0;
+  std::map<double, EventQueueTimer> m_periodic;
   std::map<HandlerKey, EventHandler> m_handlers;
   std::vector<Event> m_addedEvents;
 };
@@ -422,6 +443,132 @@ void ServerProxyTests::parseHandshakeMessage_protocolError_queuesRefusalRequest(
   QVERIFY(request->kind() == Client::DisconnectRequest::Kind::Refuse);
   QVERIFY(request->refusalReason() == deskflow::core::ConnectionRefusal::ProtocolError);
   QCOMPARE(QString::fromUtf8(request->message()), QStringLiteral("server reported a protocol error"));
+}
+
+void ServerProxyTests::udpControlOrdering()
+{
+  Arch arch;
+  arch.init();
+  const auto pace = qgetenv("DESKFLOW_MOUSE_PACE_MS");
+  const auto disabled = qgetenv("DESKFLOW_DISABLE_UDP");
+  auto restore = qScopeGuard([&] {
+    pace.isNull() ? qunsetenv("DESKFLOW_MOUSE_PACE_MS") : qputenv("DESKFLOW_MOUSE_PACE_MS", pace);
+    disabled.isNull() ? qunsetenv("DESKFLOW_DISABLE_UDP") : qputenv("DESKFLOW_DISABLE_UDP", disabled);
+  });
+  qputenv("DESKFLOW_MOUSE_PACE_MS", "0");
+  qunsetenv("DESKFLOW_DISABLE_UDP");
+
+  RecordingEventQueue primary, secondary;
+  ManualTimerQueue loop;
+  auto router = std::make_shared<UdpMotionServer>(loop);
+  auto *tx = new FakeStream;
+  FakeStream rx;
+  RecordingClient client;
+  ClientProxy1_9 sender("client", tx, reinterpret_cast<Server *>(0x1), &primary);
+  ServerProxy1_9 receiver(&client, &rx, &secondary, "127.0.0.1");
+  auto toPrimary = [&] {
+    rx.transferTo(*tx);
+    return primary.dispatchEvent(Event(EventTypes::StreamInputReady, tx));
+  };
+  auto toSecondary = [&] {
+    tx->transferTo(rx);
+    return secondary.dispatchEvent(Event(EventTypes::StreamInputReady, &rx));
+  };
+  tx->packets.clear();
+  tx->written.clear();
+  rx.push("QINF");
+  QVERIFY(toSecondary());
+  QVERIFY(toPrimary());
+  sender.setOptions({});
+  QVERIFY(toSecondary());
+  QVERIFY(client.ready);
+
+  sender.setupUdp(router); // Never disclose a key on plaintext.
+  QVERIFY(tx->written.isEmpty());
+  tx->secure = rx.secure = true;
+  qputenv("DESKFLOW_DISABLE_UDP", "1");
+  sender.setupUdp(router);
+  sender.mouseMove(1, 2);
+  QCOMPARE(tx->written, "DMMV" + QByteArray::fromHex("0001 0002"));
+  QVERIFY(toSecondary());
+  qunsetenv("DESKFLOW_DISABLE_UDP");
+  sender.setupUdp(router);
+  QVERIFY(tx->written.startsWith("DUDP"));
+  QCOMPARE(tx->written.size(), 50);
+  QVERIFY(toSecondary());
+  // No probe response yet. Motion must still work over TCP.
+  sender.mouseMove(2, 3);
+  QCOMPARE(tx->written, "DMMV" + QByteArray::fromHex("0002 0003"));
+  QVERIFY(toSecondary());
+  QTRY_VERIFY_WITH_TIMEOUT(
+      ([&] {
+        loop.tick();
+        secondary.tick(.002);
+        return rx.written.startsWith("CUDP");
+      }()),
+      500
+  );
+  QVERIFY(toPrimary());
+
+  sender.enter(4, 5, 1, 0, false);
+  QVERIFY(tx->written.contains("DMMV" + QByteArray::fromHex("0004 0005") + "CINN"));
+  QVERIFY(toSecondary());
+  client.input.clear();
+  sender.mouseMove(20, 30);
+  QVERIFY(tx->written.isEmpty());
+  QTRY_VERIFY_WITH_TIMEOUT(
+      ([&] {
+        secondary.tick(.002);
+        return !client.input.empty();
+      }()),
+      300
+  );
+  QCOMPARE(client.input, QStringList{"move 20 30"});
+
+  // The old UDP move is deliberately delayed until after the click.
+  client.input.clear();
+  sender.mouseMove(40, 41);
+  sender.mouseDown(1);
+  QVERIFY(tx->written.endsWith("DMMV" + QByteArray::fromHex("0028 0029") + "DMDN\x01"));
+  QVERIFY(toSecondary());
+  QVERIFY(secondary.tick(.002));
+  QCOMPARE(client.input, (QStringList{"move 40 41", "down"}));
+
+  // A future UDP move may overtake the matching TCP control.
+  client.input.clear();
+  sender.mouseUp(1);
+  sender.mouseMove(55, 56);
+  QVERIFY(secondary.tick(.002));
+  QVERIFY(client.input.empty());
+  QVERIFY(toSecondary());
+  QTRY_VERIFY_WITH_TIMEOUT(
+      ([&] {
+        secondary.tick(.002);
+        return client.input.size() == 3;
+      }()),
+      300
+  );
+  QCOMPARE(client.input, (QStringList{"move 40 41", "up", "move 55 56"}));
+  sender.mouseWheel(0, 120);
+  QVERIFY(tx->written.contains("DMMV" + QByteArray::fromHex("0037 0038") + "DMWM"));
+  QVERIFY(toSecondary());
+  QVERIFY(sender.leave());
+  QVERIFY(tx->written.endsWith("DMMV" + QByteArray::fromHex("0037 0038") + "COUT"));
+  QVERIFY(toSecondary());
+  sender.enter(5, 6, 2, 0, false);
+  QVERIFY(toSecondary());
+
+  // Simulate a path that goes silent after successful activation.
+  sender.mouseMove(70, 71);
+  QVERIFY(primary.tick(1.));
+  QVERIFY(primary.tick(1.));
+  QVERIFY(tx->written.startsWith("CUDP"));
+  QVERIFY(tx->written.endsWith("DMMV" + QByteArray::fromHex("0046 0047")));
+  QVERIFY(toSecondary());
+  QVERIFY(!secondary.tick(.002));
+  QVERIFY(!loop.callback);
+  sender.mouseMove(9, 8);
+  QCOMPARE(tx->written, "DMMV" + QByteArray::fromHex("0009 0008"));
 }
 
 void ServerProxyTests::burstMotion()

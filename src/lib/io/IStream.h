@@ -102,6 +102,12 @@ public:
   */
   virtual uint32_t getSize() const = 0;
 
+  //! True only after the TLS handshake has succeeded.
+  virtual bool isSecureReady() const
+  {
+    return false;
+  }
+
   //! Bytes still queued locally for output. Used to throttle bulk transfers.
   virtual uint32_t pendingWriteSize() const
   {

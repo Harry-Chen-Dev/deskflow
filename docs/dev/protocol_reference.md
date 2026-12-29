@@ -152,6 +152,7 @@ This table lists all protocol messages in alphabetical order. For a typical sequ
 | [**COUT**](@ref kMsgCLeave) | @ref kMsgCLeave | Command | Server→Client | Leave computer | [MsgSize](#constraint-protocol-max-message-length) | 1.0+ |
 | [**CROP**](@ref kMsgCResetOptions) | @ref kMsgCResetOptions | Command | Server→Client | Reset options to defaults | [MsgSize](#constraint-protocol-max-message-length) | 1.0+ |
 | [**CSEC**](@ref kMsgCScreenSaver) | @ref kMsgCScreenSaver | Command | Server→Client | Screen saver control | [MsgSize](#constraint-protocol-max-message-length) | 1.0+ |
+| [**CUDP**](@ref kMsgCUdpState) | @ref kMsgCUdpState | Command | Both | Confirm UDP, order inputs or return to TCP | TLS only, 9-byte body | 1.9+ |
 | [**DCLP**](@ref kMsgDClipboard) | @ref kMsgDClipboard | Data | Both | Clipboard data | [MsgSize](#constraint-protocol-max-message-length) | 1.0+ |
 | [**DDRG**](@ref kMsgDDragInfo) | @ref kMsgDDragInfo | Data | Server→Client | Drag file info | [MsgSize](#constraint-protocol-max-message-length), [ListSize](#constraint-max-list) | 1.5+ |
 | [**DFTR**](@ref kMsgDFileTransfer) | @ref kMsgDFileTransfer | Data | Both | File transfer data | [MsgSize](#constraint-protocol-max-message-length) | 1.5+ |
@@ -166,11 +167,13 @@ This table lists all protocol messages in alphabetical order. For a typical sequ
 | [**DKUP**](@ref kMsgDKeyUp1_0) | @ref kMsgDKeyUp1_0 | Data | Server→Client | Key up (legacy) | [MsgSize](#constraint-protocol-max-message-length), [KeyMap](#constraint-keymap) | 1.0 |
 | [**DMDN**](@ref kMsgDMouseDown) | @ref kMsgDMouseDown | Data | Server→Client | Mouse down | [MsgSize](#constraint-protocol-max-message-length) | 1.0+ |
 | [**DMMV**](@ref kMsgDMouseMove) | @ref kMsgDMouseMove | Data | Server→Client | Mouse move (absolute) | [MsgSize](#constraint-protocol-max-message-length) | 1.0+ |
+| [**DMON**](@ref kMsgDMonitorTopology) | @ref kMsgDMonitorTopology | Data | Client→Server | Monitor topology | Up to 64 displays | 1.9+ |
 | [**DMRM**](@ref kMsgDMouseRelMove) | @ref kMsgDMouseRelMove | Data | Server→Client | Mouse move (relative) | [MsgSize](#constraint-protocol-max-message-length) | 1.2+ |
 | [**DMUP**](@ref kMsgDMouseUp) | @ref kMsgDMouseUp | Data | Server→Client | Mouse up | [MsgSize](#constraint-protocol-max-message-length) | 1.0+ |
 | [**DMWM**](@ref kMsgDMouseWheel) | @ref kMsgDMouseWheel | Data | Server→Client | Mouse wheel | [MsgSize](#constraint-protocol-max-message-length) | 1.3+ |
 | [**DMWM**](@ref kMsgDMouseWheel1_0) | @ref kMsgDMouseWheel1_0 | Data | Server→Client | Mouse wheel (legacy) | [MsgSize](#constraint-protocol-max-message-length) | 1.0-1.2 |
 | [**DSOP**](@ref kMsgDSetOptions) | @ref kMsgDSetOptions | Data | Server→Client | Set options | [MsgSize](#constraint-protocol-max-message-length), [ListSize](#constraint-max-list) | 1.0+ |
+| [**DUDP**](@ref kMsgDUdpSetup) | @ref kMsgDUdpSetup | Data | Server→Client | UDP session setup | TLS only, 42-byte string | 1.9+ |
 | [**EBAD**](@ref kMsgEBad) | @ref kMsgEBad | Error | Server→Client | Protocol violation | [MsgSize](#constraint-protocol-max-message-length) | 1.0+ |
 | [**EBSY**](@ref kMsgEBusy) | @ref kMsgEBusy | Error | Server→Client | Server busy | [MsgSize](#constraint-protocol-max-message-length) | 1.0+ |
 | [**EICV**](@ref kMsgEIncompatible) | @ref kMsgEIncompatible | Error | Server→Client | Incompatible version | [MsgSize](#constraint-protocol-max-message-length) | 1.0+ |
@@ -292,6 +295,39 @@ A modifier (modifier mask) represents the state of modifier keys (like Shift, Co
 | **1.6** | Jan 2014 | Synergy | Clipboard streaming | 1.6+ |
 | **1.7** | Sep 2021 | Synergy | Secure input notifications | 1.7+ |
 | **1.8** | Nov 2021 | Synergy | Language synchronization | 1.8+ |
+| **1.9** | Unreleased | Deskflow | Monitor topology, paced motion and optional authenticated UDP | 1.9+ |
+
+### Version 1.9 motion and ordering
+
+The client replies with the lower supported minor version. Versions 1.6 through 1.8 keep their existing wire formats and per-message `CNOP` replies. Version 1.9 still echoes `CALV`. Only v1.9 peers exchange `DMON`, `DUDP` and `CUDP`. All multi-byte fields below use network byte order.
+
+The client sends `DMON` before each `DINF`, including display changes. The length-prefixed string begins with a one-byte format version of 1 and a one-byte count. Each 35-byte record holds four signed 32-bit desktop coordinates and dimensions (x, y, width, height), four unsigned 32-bit measurements (width and height in mm, horizontal and vertical DPI), a 16-bit scale in thousandths and a one-byte primary flag. macOS reports points. Windows reports pixels. A zero count disables automatic scaling.
+
+After `DSOP` on TLS, the server may send `DUDP`. The length-prefixed string holds a 16-bit UDP port, a random 64-bit session ID and a fresh 32-byte key. The client probes the connected server address up to five times at 200 ms intervals. Each retry reuses the original encrypted probe. A verified probe pins the source endpoint for that session. The client verifies the returned ProbeAck. Both sides confirm readiness over TLS before switching motion delivery. The server removes the route on disconnect.
+
+| UDP byte offsets | Contents |
+|---|---|
+| 0–3 | ASCII `DU`, version 1, type (1 Probe, 2 ProbeAck, 3 absolute motion) |
+| 4–11 | Session ID |
+| 12–19 | Unsigned 64-bit sequence. Zero denotes the handshake. Motion starts at 1. |
+| 20–24 | AES-256-GCM ciphertext of signed 16-bit x and y followed by one byte of flags |
+| 25–40 | GCM tag |
+
+Bytes 0–19 are authenticated as additional data. The 12-byte nonce consists of a 32-bit sender direction (1 server, 2 client) and the 64-bit sequence. Receivers advance the replay window only after authentication and deliver the newest position in each batch.
+
+`CUDP` carries an 8-bit state and a 64-bit sequence. State 1 confirms readiness with sequence zero. The client also reports the highest received sequence at most four times per second when motion arrives. State 2 precedes an authoritative TCP `DMMV` and the corresponding control. Its sequence covers all earlier UDP moves. Both sides increment a counter modulo 256 for each such correction. The encrypted flags byte carries this counter so a later datagram can wait for a delayed click, key or screen switch. Relative moves stay on TCP. State 0 ends the UDP session. Probe timeout, socket failure or stalled delivery leaves the TCP connection usable.
+
+### Comparing configurations
+
+Set environment variables on the core process before starting it. Change one at a time and inspect the debug log for scale, activation and packet counters.
+
+| Variable | Where | Values |
+|---|---|---|
+| `DESKFLOW_DPI_SCALING_MODE` | Server | `physical` (default), `logical` or `off` |
+| `DESKFLOW_MOUSE_ADJUSTMENT` | Server | Additional multiplier, default 1 |
+| `DESKFLOW_MOUSE_PACE_MS` | Server | Default 4 ms. Zero sends immediately and retains receiver coalescing. |
+| `DESKFLOW_DISABLE_UDP` | Either end | Set to 1 to keep all motion on TCP. |
+| `DESKFLOW_WIN_LEGACY_HOOK` | Windows server | Set to 1 to capture motion with the low-level mouse hook. |
 
 ### Version Migration Guide
 

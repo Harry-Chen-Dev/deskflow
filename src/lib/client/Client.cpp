@@ -490,7 +490,7 @@ bool Client::setupComputer(int16_t protocolMinor)
     m_server = new ServerProxy1_8(this, m_stream, m_events);
     break;
   case 9:
-    m_server = new ServerProxy1_9(this, m_stream, m_events);
+    m_server = new ServerProxy1_9(this, m_stream, m_events, ARCH->addrToString(m_serverAddress.getAddress()));
     break;
   default:
     break;

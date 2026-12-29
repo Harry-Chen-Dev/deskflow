@@ -66,6 +66,10 @@ protected:
   {
     return m_client;
   }
+  bool ignoringMouse() const
+  {
+    return m_ignoreMouse;
+  }
   virtual void sendInfo(const ClientInfo &);
   virtual ConnectionResult handleMessage(const uint8_t *code);
   virtual ConnectionResult parseHandshakeMessage(const uint8_t *code);

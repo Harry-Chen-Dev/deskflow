@@ -995,6 +995,20 @@ extern const char *const kMsgDInfo;
 //! Per-monitor geometry and density, sent immediately before DINF since v1.9.
 extern const char *const kMsgDMonitorTopology;
 
+//! v1.9, TLS only. DUDP carries the UDP port, session ID and 32-byte GCM key.
+extern const char *const kMsgDUdpSetup;
+
+//! TLS control for the optional UDP path. State followed by a 64-bit sequence
+//! (high, low). Ready also reports progress. Fence precedes a reliable pointer
+//! correction and its associated input. Off permanently closes this route.
+enum class UdpState : uint8_t
+{
+  Off,
+  Ready,
+  Fence
+};
+extern const char *const kMsgCUdpState;
+
 /**
  * @brief Set client options
  *

@@ -46,6 +46,9 @@ add_library(net STATIC
   TCPSocketFactory.cpp
   TCPSocketFactory.h
   TSocketMultiplexerMethodJob.h
+  UdpMotionChannel.cpp
+  UdpMotionChannel.h
+  UdpMotionSocket.cpp
 )
 
 target_link_libraries(

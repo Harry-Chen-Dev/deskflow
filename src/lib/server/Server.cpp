@@ -20,8 +20,10 @@
 #include "deskflow/StreamChunker.h"
 #include "deskflow/ipc/CoreIpc.h"
 #include "net/TCPSocket.h"
+#include "net/UdpMotionChannel.h"
 #include "server/ClientListener.h"
 #include "server/ClientProxy.h"
+#include "server/ClientProxy1_9.h"
 #include "server/ClientProxyUnknown.h"
 #include "server/PrimaryClient.h"
 
@@ -282,6 +284,18 @@ void Server::adoptClient(BaseClientProxy *client)
 
   // send configuration options to client
   sendOptions(client);
+
+  // Send secrets only after admission, TLS and the v1.9 options handshake.
+  if (auto *proxy = dynamic_cast<ClientProxy1_9 *>(client)) {
+    if (!UdpMotionChannel::disabled() && proxy->getStream()->isSecureReady()) {
+      if (!m_udpServer) {
+        m_udpServer = std::make_shared<UdpMotionServer>(*m_events);
+      }
+      proxy->setupUdp(m_udpServer);
+    } else {
+      LOG_INFO("UDP motion disabled or TLS unavailable, using TCP");
+    }
+  }
 
   // activate computer saver on new client if active on the primary computer
   if (m_activeSaver != nullptr) {
@@ -1969,6 +1983,10 @@ bool Server::removeClient(BaseClientProxy *client)
   m_events->removeHandler(ComputerShapeChanged, client->getEventTarget());
   m_events->removeHandler(ClipboardGrabbed, client->getEventTarget());
   m_events->removeHandler(ClipboardChanged, client->getEventTarget());
+
+  if (auto *proxy = dynamic_cast<ClientProxy1_9 *>(client)) {
+    proxy->stopUdp();
+  }
 
   // remove from list
   m_clients.erase(getName(client));

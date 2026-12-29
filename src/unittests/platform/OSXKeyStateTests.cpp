@@ -97,10 +97,10 @@ void OSXKeyStateTests::fakePollChar()
   keyState.updateKeyMap();
 
   keyState.fakeKeyDown(A_CHAR_ID, 0, 1, "en");
-  QVERIFY(isKeyPressed(keyState, A_CHAR_BUTTON));
-
+  const bool pressed = QTest::qWaitFor([&] { return isKeyPressed(keyState, A_CHAR_BUTTON); }, 1000);
   keyState.fakeKeyUp(1);
-  QVERIFY(!isKeyPressed(keyState, A_CHAR_BUTTON));
+  QVERIFY(QTest::qWaitFor([&] { return !isKeyPressed(keyState, A_CHAR_BUTTON); }, 1000));
+  QVERIFY(pressed);
 
   // HACK: delete the key in case it was typed into a text editor.
   // we should really set focus to an invisible window.
@@ -116,10 +116,10 @@ void OSXKeyStateTests::fakePollCharWithModifier()
   keyState.updateKeyMap();
 
   keyState.fakeKeyDown(A_CHAR_ID, KeyModifierShift, 1, "en");
-  QVERIFY(isKeyPressed(keyState, A_CHAR_BUTTON));
-
+  const bool pressed = QTest::qWaitFor([&] { return isKeyPressed(keyState, A_CHAR_BUTTON); }, 1000);
   keyState.fakeKeyUp(1);
-  QVERIFY(!isKeyPressed(keyState, A_CHAR_BUTTON));
+  QVERIFY(QTest::qWaitFor([&] { return !isKeyPressed(keyState, A_CHAR_BUTTON); }, 1000));
+  QVERIFY(pressed);
 
   // HACK: delete the key in case it was typed into a text editor.
   // we should really set focus to an invisible window.
@@ -129,9 +129,6 @@ void OSXKeyStateTests::fakePollCharWithModifier()
 
 bool OSXKeyStateTests::isKeyPressed(const OSXKeyState &keyState, KeyButton button)
 {
-  // HACK: allow os to realize key state changes.
-  Arch::sleep(.2);
-
   IKeyState::KeyButtonSet pressed;
   keyState.pollPressedKeys(pressed);
 

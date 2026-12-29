@@ -8,11 +8,18 @@
 
 #include "server/ClientProxy1_8.h"
 
+#include <memory>
+
+class UdpMotionServer;
+
 class ClientProxy1_9 : public ClientProxy1_8
 {
 public:
   ClientProxy1_9(const std::string &name, deskflow::IStream *stream, Server *server, IEventQueue *events);
   ~ClientProxy1_9() override;
+
+  void setupUdp(const std::shared_ptr<UdpMotionServer> &server);
+  void stopUdp();
 
   void mouseMove(int32_t x, int32_t y) override;
   void mouseRelativeMove(int32_t dx, int32_t dy) override;
@@ -39,6 +46,22 @@ private:
 
   void cancelMotionTimer();
   void flushMotion();
+  void sendMotion();
+  void alignMotion();
+  void udpTimeout();
+  void fallback();
+  bool receiveUdpState();
+
+  std::shared_ptr<UdpMotionServer> m_udp;
+  uint64_t m_sessionId = 0;
+  uint64_t m_udpSent = 0;
+  uint64_t m_acknowledged = 0;
+  uint64_t m_checked = 0;
+  uint64_t m_corrected = 0;
+  uint8_t m_epoch = 0;
+  bool m_udpActive = false;
+  bool m_haveAbsolute = false;
+  EventQueueTimer *m_watchdog = nullptr;
 
   IEventQueue *m_events;
   EventQueueTimer *m_motionTimer = nullptr;

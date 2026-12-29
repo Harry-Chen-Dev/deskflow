@@ -82,6 +82,27 @@ void ProtocolUtil::writef(deskflow::IStream *stream, const char *fmt, ...)
   va_end(args);
 }
 
+void ProtocolUtil::writeUdpState(deskflow::IStream *stream, UdpState state, uint64_t sequence)
+{
+  writef(
+      stream, kMsgCUdpState, static_cast<uint32_t>(state), static_cast<uint32_t>(sequence >> 32),
+      static_cast<uint32_t>(sequence)
+  );
+}
+
+bool ProtocolUtil::readUdpState(deskflow::IStream *stream, UdpState &state, uint64_t &sequence)
+{
+  uint8_t type;
+  uint32_t high, low;
+  if (stream->getSize() != 9 || !readf(stream, kMsgCUdpState + 4, &type, &high, &low) ||
+      type > static_cast<uint8_t>(UdpState::Fence)) {
+    return false;
+  }
+  state = static_cast<UdpState>(type);
+  sequence = (uint64_t(high) << 32) | low;
+  return true;
+}
+
 bool ProtocolUtil::readPayload(deskflow::IStream *stream, uint32_t limit, std::string &payload)
 {
   const auto size = stream->getSize();

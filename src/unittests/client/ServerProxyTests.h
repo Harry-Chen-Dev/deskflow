@@ -16,6 +16,7 @@ class ServerProxyTests : public QObject
 
 private Q_SLOTS:
   void initTestCase();
+  void udpControlOrdering();
   void burstMotion();
   void legacyAndCurrentHandshake();
   void handleKeepAliveAlarm_timeout_queuesDisconnectRequest();

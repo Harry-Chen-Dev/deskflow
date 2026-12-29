@@ -20,6 +20,7 @@
 
 #include <climits>
 #include <map>
+#include <memory>
 #include <mutex>
 #include <set>
 #include <vector>
@@ -34,6 +35,7 @@ class Computer;
 class IEventQueue;
 class Thread;
 class ClientListener;
+class UdpMotionServer;
 
 //! Deskflow server
 /*!
@@ -458,7 +460,9 @@ private:
   bool m_switchTwoTapEngaged = false;
   bool m_switchTwoTapArmed = false;
 
-  // relative mouse move option
+  std::shared_ptr<UdpMotionServer> m_udpServer;
+
+  // Relative motion and per-monitor scaling
   bool m_relativeMoves = false;
   const DpiScalingMode m_scalingMode = dpiScalingMode();
   double m_mouseAdjustment = 1.;

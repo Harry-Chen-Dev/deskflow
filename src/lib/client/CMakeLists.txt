@@ -16,4 +16,4 @@ add_library(client STATIC
   ServerProxy1_9.h
 )
 
-target_link_libraries(client PUBLIC common)
+target_link_libraries(client PUBLIC common PRIVATE net)

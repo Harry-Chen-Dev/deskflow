@@ -10,6 +10,7 @@
 #include "net/SecurityLevel.h"
 #include "net/TCPSocket.h"
 
+#include <atomic>
 #include <memory>
 #include <mutex>
 
@@ -58,7 +59,7 @@ public:
   {
     m_fatal = b;
   }
-  bool isSecureReady() const;
+  bool isSecureReady() const override;
   void secureConnect();
   void secureAccept();
   int secureRead(void *buffer, int size, int &read);
@@ -93,7 +94,7 @@ private:
   std::mutex ssl_mutex_;
 
   std::unique_ptr<Ssl> m_ssl;
-  bool m_secureReady = false;
+  std::atomic_bool m_secureReady{false};
   bool m_fatal = false;
   SecurityLevel m_securityLevel = SecurityLevel::Encrypted;
 

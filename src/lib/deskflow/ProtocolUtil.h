@@ -14,6 +14,8 @@
 #include <stdarg.h>
 #include <vector>
 
+enum class UdpState : uint8_t;
+
 namespace deskflow {
 class IStream;
 }
@@ -63,6 +65,9 @@ public:
   - \%s   -- reads bytes;  argument must be a std::string*, \b not a char*
   */
   static bool readf(deskflow::IStream *, const char *fmt, ...);
+
+  static void writeUdpState(deskflow::IStream *stream, UdpState state, uint64_t sequence);
+  static bool readUdpState(deskflow::IStream *stream, UdpState &state, uint64_t &sequence);
 
   //! Read a single length-prefixed binary string occupying the rest of a packet.
   static bool readPayload(deskflow::IStream *stream, uint32_t limit, std::string &payload);

@@ -17,6 +17,11 @@
 
 MSWindowsEventQueueBuffer::MSWindowsEventQueueBuffer(IEventQueue *events) : m_events(events)
 {
+#ifdef CREATE_WAITABLE_TIMER_HIGH_RESOLUTION
+  // Keep short UDP polling and pacing deadlines local to this thread.
+  m_deadline =
+      CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_MODIFY_STATE | SYNCHRONIZE);
+#endif
   // remember thread.  we'll be posting messages to it.
   m_thread = GetCurrentThreadId();
 
@@ -31,6 +36,13 @@ MSWindowsEventQueueBuffer::MSWindowsEventQueueBuffer(IEventQueue *events) : m_ev
   PeekMessage(&dummy, nullptr, WM_USER, WM_USER, PM_NOREMOVE);
 }
 
+MSWindowsEventQueueBuffer::~MSWindowsEventQueueBuffer()
+{
+  if (m_deadline) {
+    CloseHandle(m_deadline);
+  }
+}
+
 void MSWindowsEventQueueBuffer::waitForEvent(double timeout)
 {
   // check if messages are available first.  if we don't do this then
@@ -39,6 +51,15 @@ void MSWindowsEventQueueBuffer::waitForEvent(double timeout)
   // call to GetMessage()/PeekMessage().
   if (HIWORD(GetQueueStatus(m_supportedMessages)) != 0) {
     return;
+  }
+
+  if (m_deadline && timeout > 0. && timeout < .020) {
+    LARGE_INTEGER due{};
+    due.QuadPart = -1 - static_cast<LONGLONG>(timeout * 10000000.);
+    if (SetWaitableTimer(m_deadline, &due, 0, nullptr, nullptr, FALSE)) {
+      MsgWaitForMultipleObjects(1, &m_deadline, FALSE, INFINITE, m_supportedMessages);
+      return;
+    }
   }
 
   // convert timeout
