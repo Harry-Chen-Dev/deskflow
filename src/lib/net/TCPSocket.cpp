@@ -239,6 +239,12 @@ bool TCPSocket::isFatal() const
   return false;
 }
 
+uint32_t TCPSocket::pendingWriteSize() const
+{
+  Lock lock(&m_mutex);
+  return m_outputBuffer.getSize();
+}
+
 uint32_t TCPSocket::getSize() const
 {
   Lock lock(&m_mutex);

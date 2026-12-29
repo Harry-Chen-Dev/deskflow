@@ -102,6 +102,12 @@ public:
   */
   virtual uint32_t getSize() const = 0;
 
+  //! Bytes still queued locally for output. Used to throttle bulk transfers.
+  virtual uint32_t pendingWriteSize() const
+  {
+    return 0;
+  }
+
   //@}
 };
 

@@ -108,6 +108,13 @@ void EventQueue::adoptBuffer(IEventQueueBuffer *buffer)
 
 bool EventQueue::processEvent(Event &event, double timeout, Stopwatch &timer)
 {
+  // A continuous stream of native input must not starve motion and clipboard
+  // deadlines. Alternate with queued input if multiple timers are overdue.
+  if (!m_lastWasTimer && !m_timerQueue.empty() && m_timerQueue.top() <= m_time.getTime() && hasTimerExpired(event)) {
+    m_lastWasTimer = true;
+    return true;
+  }
+  m_lastWasTimer = false;
   // if no events are waiting then handle timers and then wait
   while (m_buffer->isEmpty()) {
     // handle timers first

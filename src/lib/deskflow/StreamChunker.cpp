@@ -1,53 +1,77 @@
 /*
  * Deskflow -- mouse and keyboard sharing utility
+ * SPDX-FileCopyrightText: (C) 2026 Deskflow Developers
  * SPDX-FileCopyrightText: (C) 2013 - 2016 Synergy App Ltd
  * SPDX-License-Identifier: GPL-2.0-only WITH LicenseRef-OpenSSL-Exception
  */
 
 #include "deskflow/StreamChunker.h"
 
-#include "base/Event.h"
 #include "base/IEventQueue.h"
-#include "base/Log.h"
 #include "deskflow/ClipboardChunk.h"
+#include "io/IStream.h"
 
-static const size_t g_chunkSize = 512 * 1024; // 512kb
+#include <memory>
 
-void StreamChunker::sendClipboard(
-    const std::string_view &data, size_t size, ClipboardID id, uint32_t sequence, IEventQueue *events, void *eventTarget
-)
+StreamChunker::StreamChunker(IEventQueue *events, deskflow::IStream *stream) : m_events(events), m_stream(stream)
 {
-  // send first message (data size)
-  std::string dataSize = QString::number(size).toStdString();
-  ClipboardChunk *sizeMessage = ClipboardChunk::start(id, sequence, dataSize);
+}
 
-  events->addEvent(Event(EventTypes::ClipboardSending, eventTarget, sizeMessage));
+StreamChunker::~StreamChunker()
+{
+  stopTimer();
+}
 
-  // send clipboard chunk with a fixed size
-  size_t sentLength = 0;
-  size_t chunkSize = g_chunkSize;
+void StreamChunker::stopTimer()
+{
+  if (m_timer) {
+    m_events->removeHandler(EventTypes::Timer, m_timer);
+    m_events->deleteTimer(m_timer);
+    m_timer = nullptr;
+  }
+}
 
-  while (true) {
-    // make sure we don't read too much from the mock data.
-    if (sentLength + chunkSize > size) {
-      chunkSize = size - sentLength;
-    }
+void StreamChunker::cancel(ClipboardID id)
+{
+  std::erase_if(m_transfers, [id](const Transfer &transfer) { return transfer.id == id; });
+  if (m_transfers.empty()) {
+    stopTimer();
+  }
+}
 
-    std::string chunk(data.substr(sentLength, chunkSize).data(), chunkSize);
-    ClipboardChunk *dataChunk = ClipboardChunk::data(id, sequence, chunk);
+void StreamChunker::sendClipboard(std::string data, ClipboardID id, uint32_t sequence)
+{
+  // DataStart replaces an unfinished transfer. Keep the two clipboard IDs
+  // serialized because older receivers have a single assembly buffer.
+  cancel(id);
+  m_transfers.push_back({std::move(data), id, sequence});
+  if (!m_timer) {
+    m_timer = m_events->newTimer(0.002, nullptr);
+    m_events->addHandler(EventTypes::Timer, m_timer, [this](const auto &) { tick(); });
+  }
+}
 
-    events->addEvent(Event(EventTypes::ClipboardSending, eventTarget, dataChunk));
-
-    sentLength += chunkSize;
-    if (sentLength == size) {
-      break;
+void StreamChunker::tick()
+{
+  if (m_transfers.empty() || m_stream->pendingWriteSize() >= chunkSize) {
+    return;
+  }
+  auto send = [this](ClipboardChunk *chunk) {
+    std::unique_ptr<ClipboardChunk> owned(chunk);
+    ClipboardChunk::send(m_stream, owned.get());
+  };
+  auto &[data, id, sequence, offset] = m_transfers.front();
+  if (offset == 0) {
+    send(ClipboardChunk::start(id, sequence, std::to_string(data.size())));
+  }
+  const auto bytes = data.substr(offset, chunkSize);
+  send(ClipboardChunk::data(id, sequence, bytes));
+  offset += bytes.size();
+  if (offset == data.size()) {
+    send(ClipboardChunk::end(id, sequence));
+    m_transfers.pop_front();
+    if (m_transfers.empty()) {
+      stopTimer();
     }
   }
-
-  // send last message
-  ClipboardChunk *end = ClipboardChunk::end(id, sequence);
-
-  events->addEvent(Event(EventTypes::ClipboardSending, eventTarget, end));
-
-  LOG_DEBUG("sent clipboard size=%d", sentLength);
 }

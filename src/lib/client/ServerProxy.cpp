@@ -26,10 +26,11 @@
 // ServerProxy
 //
 
-ServerProxy::ServerProxy(Client *client, deskflow::IStream *stream, IEventQueue *events)
+ServerProxy::ServerProxy(IServerProxyClient *client, deskflow::IStream *stream, IEventQueue *events)
     : m_client(client),
       m_stream(stream),
-      m_events(events)
+      m_events(events),
+      m_chunker(events, stream)
 {
   assert(m_client != nullptr);
   assert(m_stream != nullptr);
@@ -42,9 +43,6 @@ ServerProxy::ServerProxy(Client *client, deskflow::IStream *stream, IEventQueue 
   m_events->addHandler(EventTypes::StreamInputReady, m_stream->getEventTarget(), [this](const auto &) {
     handleData();
   });
-  m_events->addHandler(EventTypes::ClipboardSending, this, [this](const auto &e) {
-    ClipboardChunk::send(m_stream, e.getDataObject());
-  });
 
   // send heartbeat
   setKeepAliveRate(kKeepAliveRate);
@@ -54,7 +52,6 @@ ServerProxy::~ServerProxy()
 {
   setKeepAliveRate(-1.0);
   m_events->removeHandler(EventTypes::StreamInputReady, m_stream->getEventTarget());
-  m_events->removeHandler(EventTypes::ClipboardSending, this);
 }
 
 void ServerProxy::resetKeepAliveAlarm()
@@ -92,6 +89,12 @@ void ServerProxy::handleData()
     // parse message
     LOG_VERBOSE("msg from server: %c%c%c%c", code[0], code[1], code[2], code[3]);
     try {
+      // Preserve order even for controls parsed in a derived proxy. Only like
+      // motion events can share a slot, regardless of the stream's readiness hint.
+      if ((m_compressMouse && memcmp(code, kMsgDMouseMove, 4) != 0) ||
+          (m_compressMouseRelative && memcmp(code, kMsgDMouseRelMove, 4) != 0)) {
+        flushCompressedMouse();
+      }
       switch ((this->*m_parser)(code)) {
         using enum ConnectionResult;
       case Okay:
@@ -357,6 +360,7 @@ void ServerProxy::onInfoChanged()
 
 bool ServerProxy::onGrabClipboard(ClipboardID id)
 {
+  m_chunker.cancel(id);
   LOG_VERBOSE("sending clipboard %d changed", id);
   ProtocolUtil::writef(m_stream, kMsgCClipboard, id, m_seqNum);
   return true;
@@ -367,7 +371,7 @@ void ServerProxy::onClipboardChanged(ClipboardID id, const IClipboard *clipboard
   std::string data = IClipboard::marshall(clipboard);
   LOG_DEBUG("sending clipboard %d seqnum=%d", id, m_seqNum);
 
-  StreamChunker::sendClipboard(data, data.size(), id, m_seqNum, m_events, this);
+  m_chunker.sendClipboard(std::move(data), id, m_seqNum);
 }
 
 void ServerProxy::flushCompressedMouse()
@@ -505,11 +509,6 @@ void ServerProxy::enter()
   ProtocolUtil::readf(m_stream, kMsgCEnter + 4, &x, &y, &seqNum, &mask);
   LOG_VERBOSE("recv enter, %d,%d %d %04x", x, y, seqNum, mask);
 
-  // discard old compressed mouse motion, if any
-  m_compressMouse = false;
-  m_compressMouseRelative = false;
-  m_dxMouse = 0;
-  m_dyMouse = 0;
   m_seqNum = seqNum;
 
   // forward
@@ -520,9 +519,6 @@ void ServerProxy::leave()
 {
   // parse
   LOG_VERBOSE("recv leave");
-
-  // send last mouse motion
-  flushCompressedMouse();
 
   // forward
   m_client->leave();
@@ -576,8 +572,6 @@ void ServerProxy::grabClipboard()
 
 void ServerProxy::keyDown(uint16_t id, uint16_t mask, uint16_t button, const std::string &lang)
 {
-  flushCompressedMouse();
-
   KeyID id2 = translateKey(static_cast<KeyID>(id));
   KeyModifierMask mask2 = translateModifierMask(static_cast<KeyModifierMask>(mask));
   if (id2 != static_cast<KeyID>(id) || mask2 != static_cast<KeyModifierMask>(mask))
@@ -588,8 +582,6 @@ void ServerProxy::keyDown(uint16_t id, uint16_t mask, uint16_t button, const std
 
 void ServerProxy::keyRepeat(uint16_t id, uint16_t mask, uint16_t count, uint16_t button, const std::string &lang)
 {
-  flushCompressedMouse();
-
   KeyID id2 = translateKey(static_cast<KeyID>(id));
   KeyModifierMask mask2 = translateModifierMask(static_cast<KeyModifierMask>(mask));
   if (id2 != static_cast<KeyID>(id) || mask2 != static_cast<KeyModifierMask>(mask))
@@ -600,9 +592,6 @@ void ServerProxy::keyRepeat(uint16_t id, uint16_t mask, uint16_t count, uint16_t
 
 void ServerProxy::keyUp()
 {
-  // get mouse up to date
-  flushCompressedMouse();
-
   // parse
   uint16_t id;
   uint16_t mask;
@@ -622,9 +611,6 @@ void ServerProxy::keyUp()
 
 void ServerProxy::mouseDown()
 {
-  // get mouse up to date
-  flushCompressedMouse();
-
   // parse
   int8_t id;
   ProtocolUtil::readf(m_stream, kMsgDMouseDown + 4, &id);
@@ -636,9 +622,6 @@ void ServerProxy::mouseDown()
 
 void ServerProxy::mouseUp()
 {
-  // get mouse up to date
-  flushCompressedMouse();
-
   // parse
   int8_t id;
   ProtocolUtil::readf(m_stream, kMsgDMouseUp + 4, &id);
@@ -650,72 +633,35 @@ void ServerProxy::mouseUp()
 
 void ServerProxy::mouseMove()
 {
-  // parse
-  bool ignore;
-  int16_t x;
-  int16_t y;
-  ProtocolUtil::readf(m_stream, kMsgDMouseMove + 4, &x, &y);
-
-  // note if we should ignore the move
-  ignore = m_ignoreMouse;
-
-  // compress mouse motion events if more input follows
-  if (!ignore && !m_compressMouse && m_stream->isReady()) {
-    m_compressMouse = true;
+  int16_t x, y;
+  if (!ProtocolUtil::readf(m_stream, kMsgDMouseMove + 4, &x, &y)) {
+    throw BadClientException("Incomplete DMMV");
   }
-
-  // if compressing then ignore the motion but record it
-  if (m_compressMouse) {
-    m_compressMouseRelative = false;
-    ignore = true;
+  if (!m_ignoreMouse) {
+    m_compressMouse = true;
     m_xMouse = x;
     m_yMouse = y;
-    m_dxMouse = 0;
-    m_dyMouse = 0;
-  }
-  LOG_VERBOSE("recv mouse move %d,%d", x, y);
-
-  // forward
-  if (!ignore) {
-    m_client->mouseMove(x, y);
   }
 }
 
 void ServerProxy::mouseRelativeMove()
 {
-  // parse
-  bool ignore;
-  int16_t dx;
-  int16_t dy;
-  ProtocolUtil::readf(m_stream, kMsgDMouseRelMove + 4, &dx, &dy);
-
-  // note if we should ignore the move
-  ignore = m_ignoreMouse;
-
-  // compress mouse motion events if more input follows
-  if (!ignore && !m_compressMouseRelative && m_stream->isReady()) {
-    m_compressMouseRelative = true;
+  int16_t dx, dy;
+  if (!ProtocolUtil::readf(m_stream, kMsgDMouseRelMove + 4, &dx, &dy)) {
+    throw BadClientException("Incomplete DMRM");
   }
-
-  // if compressing then ignore the motion but record it
-  if (m_compressMouseRelative) {
-    ignore = true;
+  if (!m_ignoreMouse) {
+    if (std::abs(int64_t(m_dxMouse)) > INT32_MAX - 32768 || std::abs(int64_t(m_dyMouse)) > INT32_MAX - 32768) {
+      flushCompressedMouse();
+    }
+    m_compressMouseRelative = true;
     m_dxMouse += dx;
     m_dyMouse += dy;
-  }
-  LOG_VERBOSE("recv mouse relative move %d,%d", dx, dy);
-
-  // forward
-  if (!ignore) {
-    m_client->mouseRelativeMove(dx, dy);
   }
 }
 
 void ServerProxy::mouseWheel()
 {
-  // get mouse up to date
-  flushCompressedMouse();
-
   // parse
   int16_t xDelta;
   int16_t yDelta;

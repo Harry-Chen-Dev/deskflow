@@ -9,7 +9,7 @@
 #include "base/Event.h"
 #include "base/IEventQueue.h"
 #include "client/Client.h"
-#include "client/ServerProxy.h"
+#include "client/ServerProxy1_9.h"
 #include "deskflow/AppUtil.h"
 #include "deskflow/ProtocolTypes.h"
 #include "io/IStream.h"
@@ -46,6 +46,100 @@ public:
   }
 };
 
+class RecordingClient : public IServerProxyClient
+{
+public:
+  QStringList input;
+  bool ready = false;
+  void mouseMove(int32_t x, int32_t y) override
+  {
+    input << QString("move %1 %2").arg(x).arg(y);
+  }
+  void mouseDown(ButtonID) override
+  {
+    input << "down";
+  }
+  void mouseUp(ButtonID) override
+  {
+    input << "up";
+  }
+  void mouseRelativeMove(int32_t dx, int32_t dy) override
+  {
+    input << QString("rel %1 %2").arg(dx).arg(dy);
+  }
+  void mouseWheel(int32_t, int32_t) override
+  {
+    input << "wheel";
+  }
+  void enter(int32_t, int32_t, uint32_t, KeyModifierMask, bool) override
+  {
+    input << "enter";
+  }
+  bool leave() override
+  {
+    input << "leave";
+    return true;
+  }
+  void handshakeComplete() override
+  {
+    ready = true;
+  }
+  void *getEventTarget() const override
+  {
+    return nullptr;
+  }
+  bool getClipboard(ClipboardID, IClipboard *) const override
+  {
+    return false;
+  }
+  void getShape(int32_t &x, int32_t &y, int32_t &w, int32_t &h) const override
+  {
+    x = y = 0;
+    w = h = 100;
+  }
+  void getCursorPos(int32_t &x, int32_t &y) const override
+  {
+    x = y = 1;
+  }
+  size_t getMaximumClipboardReceiveSizeBytes() const override
+  {
+    return 0;
+  }
+  void setClipboard(ClipboardID, const IClipboard *) override
+  {
+  }
+  void grabClipboard(ClipboardID) override
+  {
+  }
+  void setClipboardDirty(ClipboardID, bool) override
+  {
+  }
+  void keyDown(KeyID, KeyModifierMask, KeyButton, const std::string &) override
+  {
+    input << "key";
+  }
+  void keyRepeat(KeyID, KeyModifierMask, int32_t, KeyButton, const std::string &) override
+  {
+  }
+  void keyUp(KeyID, KeyModifierMask, KeyButton) override
+  {
+    input << "keyUp";
+  }
+  void screensaver(bool) override
+  {
+  }
+  void resetOptions() override
+  {
+  }
+  void setOptions(const OptionsList &) override
+  {
+  }
+  std::string getName() const override
+  {
+    return "client";
+  }
+};
+
 class FakeStream : public deskflow::IStream
 {
 public:
@@ -79,8 +173,10 @@ public:
     return static_cast<uint32_t>(bytesToRead);
   }
 
-  void write(const void *, uint32_t) override
+  QByteArray written;
+  void write(const void *data, uint32_t n) override
   {
+    written.append(static_cast<const char *>(data), n);
   }
 
   void flush() override
@@ -103,7 +199,7 @@ public:
 
   bool isReady() const override
   {
-    return !m_inputShutdown && !m_chunks.empty();
+    return false; // An unreliable readiness hint must not affect coalescing.
   }
 
   uint32_t getSize() const override
@@ -326,6 +422,63 @@ void ServerProxyTests::parseHandshakeMessage_protocolError_queuesRefusalRequest(
   QVERIFY(request->kind() == Client::DisconnectRequest::Kind::Refuse);
   QVERIFY(request->refusalReason() == deskflow::core::ConnectionRefusal::ProtocolError);
   QCOMPARE(QString::fromUtf8(request->message()), QStringLiteral("server reported a protocol error"));
+}
+
+void ServerProxyTests::burstMotion()
+{
+  RecordingEventQueue events;
+  RecordingClient client;
+  FakeStream stream;
+  ServerProxy1_9 proxy(&client, &stream, &events);
+  auto drain = [&] { return events.dispatchEvent(Event(EventTypes::StreamInputReady, &stream)); };
+  stream.push(std::string("DSOP\0\0\0\0", 8));
+  for (int i = 0; i < 50; ++i) {
+    stream.push(std::string("DMMV\0", 5) + char(i) + char(0) + char(i + 1));
+  }
+  QVERIFY(drain());
+  QVERIFY(client.ready);
+  QCOMPARE(client.input, QStringList{"move 49 50"});
+  QVERIFY(stream.written.isEmpty());
+
+  client.input.clear();
+  stream.push(std::string("DMMV\0\1\0\2DMMV\0\3\0\4DMDN\1", 21));
+  QVERIFY(drain());
+  QCOMPARE(client.input, (QStringList{"move 3 4", "down"}));
+  client.input.clear();
+  stream.push(std::string("DMRM\0\1\0\2DMRM\0\3\0\4DMMV\0\5\0\6COUT", 28));
+  QVERIFY(drain());
+  QCOMPARE(client.input, (QStringList{"rel 4 6", "move 5 6", "leave"}));
+  client.input.clear();
+  stream.push(std::string("DMMV\0\1\0\2", 8));
+  QVERIFY(drain());
+  QCOMPARE(client.input, QStringList{"move 1 2"});
+  QVERIFY(stream.written.isEmpty());
+  stream.push("CALV");
+  QVERIFY(drain());
+  QCOMPARE(stream.written, "CALV");
+}
+
+void ServerProxyTests::legacyAndCurrentHandshake()
+{
+  auto check = []<class Proxy>(bool current) {
+    RecordingEventQueue events;
+    RecordingClient client;
+    FakeStream stream;
+    Proxy proxy(&client, &stream, &events);
+    stream.push("QINF");
+    QVERIFY(events.dispatchEvent(Event(EventTypes::StreamInputReady, &stream)));
+    QCOMPARE(stream.written.startsWith("DMON"), current);
+    QVERIFY(stream.written.contains("DINF"));
+    stream.written.clear();
+    stream.push(std::string("DSOP\0\0\0\0DMMV\0\7\0\1", 16));
+    QVERIFY(events.dispatchEvent(Event(EventTypes::StreamInputReady, &stream)));
+    QCOMPARE(client.input, QStringList{"move 7 1"});
+    QCOMPARE(stream.written, current ? "" : "CNOP");
+  };
+  check.operator()<ServerProxy>(false);
+  check.operator()<ServerProxy1_7>(false);
+  check.operator()<ServerProxy1_8>(false);
+  check.operator()<ServerProxy1_9>(true);
 }
 
 QTEST_MAIN(ServerProxyTests)

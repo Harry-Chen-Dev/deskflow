@@ -69,14 +69,22 @@ void OSXKeyStateTests::fakePollShift()
   };
   for (auto [key, side] :
        {std::pair{kKeyShift_L, NX_DEVICELSHIFTKEYMASK}, std::pair{kKeyShift_R, NX_DEVICERSHIFTKEYMASK}}) {
-    keyState.fakeKeyDown(key, 0, 1, "en");
-    QDeadlineTimer deadline(500);
-    while (!hasShift(side) && !deadline.hasExpired()) {
-      QThread::usleep(250);
-    }
-    const bool pressed = !deadline.hasExpired();
-    keyState.fakeKeyUp(1);
+    // A physical input event can replace the synthetic modifier state between
+    // posting and polling. Always release before retrying or reporting failure.
     QVERIFY(QTest::qWaitFor([&] { return hasShift(0); }, 500));
+    bool pressed = false;
+    for (int attempt = 0; !pressed && attempt < 3; ++attempt) {
+      keyState.fakeKeyDown(key, 0, 1, "en");
+      QDeadlineTimer deadline(150);
+      do {
+        pressed = hasShift(side);
+        if (!pressed) {
+          QThread::usleep(250);
+        }
+      } while (!pressed && !deadline.hasExpired());
+      keyState.fakeKeyUp(1);
+      QVERIFY(QTest::qWaitFor([&] { return hasShift(0); }, 500));
+    }
     QVERIFY(pressed);
   }
 }

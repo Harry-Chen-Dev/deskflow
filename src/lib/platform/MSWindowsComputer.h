@@ -169,6 +169,8 @@ private: // HACK
   bool onKey(WPARAM, LPARAM);
   bool onHotKey(WPARAM, LPARAM);
   bool onMouseButton(WPARAM, LPARAM);
+  void setRawMouse(bool enable);
+  void readRawMouse(HRAWINPUT current);
   bool onMouseMove(int32_t x, int32_t y);
   bool onMouseWheel(int32_t xDelta, int32_t yDelta);
   bool onScreensaver(bool activated);
@@ -301,6 +303,7 @@ private:
   // clipboard stuff.  our window is used mainly as a clipboard
   // owner and as a link in the clipboard viewer chain.
   HWND m_window = nullptr;
+  bool m_rawMouse = false;
   DWORD m_clipboardSequenceNumber = 0;
   bool m_ownClipboard = false;
 

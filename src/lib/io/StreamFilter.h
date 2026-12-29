@@ -44,6 +44,10 @@ public:
   void *getEventTarget() const override;
   bool isReady() const override;
   uint32_t getSize() const override;
+  uint32_t pendingWriteSize() const override
+  {
+    return getStream()->pendingWriteSize();
+  }
 
   //! Get the stream
   /*!

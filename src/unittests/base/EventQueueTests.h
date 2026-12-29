@@ -17,6 +17,7 @@ class EventQueueTests : public QObject
 
 private Q_SLOTS:
   void initTestCase();
+  void timerRunsDuringInputBacklog();
   void dispatchEvent_noHandler_returnsFalse();
   void dispatchEvent_noTypeHandler_dispatchesUnknownHandler();
   void dispatchEvent_handlerRemovesItself_keepsHandlerAliveUntilReturn();

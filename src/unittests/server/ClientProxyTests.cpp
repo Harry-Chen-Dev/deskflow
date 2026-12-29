@@ -6,7 +6,7 @@
 
 #include "ClientProxyTests.h"
 
-#include "../deskflow/MockEventQueue.h"
+#include "../deskflow/ManualTimerQueue.h"
 #include "deskflow/AppUtil.h"
 #include "io/IStream.h"
 #include "server/ClientProxy1_0.h"
@@ -14,6 +14,7 @@
 #include "server/ClientProxy1_6.h"
 #include "server/ClientProxy1_7.h"
 #include "server/ClientProxy1_8.h"
+#include "server/ClientProxy1_9.h"
 
 #include <memory>
 #include <string>
@@ -117,6 +118,9 @@ std::unique_ptr<ClientProxy> makeProxy(int minor, deskflow::IStream *stream, IEv
   case 7:
     proxy = std::make_unique<ClientProxy1_7>("client", stream, server, events);
     break;
+  case 9:
+    proxy = std::make_unique<ClientProxy1_9>("client", stream, server, events);
+    break;
   case 8:
     proxy = std::make_unique<ClientProxy1_8>("client", stream, server, events);
     break;
@@ -128,7 +132,7 @@ std::unique_ptr<ClientProxy> makeProxy(int minor, deskflow::IStream *stream, IEv
 
 struct ProxyUnderTest
 {
-  MockEventQueue events;
+  ManualTimerQueue events;
   CapturingStream *stream = new CapturingStream;
   std::unique_ptr<ClientProxy> proxy;
 
@@ -220,6 +224,45 @@ void ClientProxyTests::keyUp()
   ProxyUnderTest test(minor);
   test.proxy->keyUp(kKey, kMask, kButton);
   QCOMPARE(test.stream->take(), expected);
+}
+
+void ClientProxyTests::pacedMotion()
+{
+  const auto previous = qgetenv("DESKFLOW_MOUSE_PACE_MS");
+  qputenv("DESKFLOW_MOUSE_PACE_MS", "4");
+  ProxyUnderTest p(9);
+  previous.isNull() ? qunsetenv("DESKFLOW_MOUSE_PACE_MS") : qputenv("DESKFLOW_MOUSE_PACE_MS", previous);
+  for (int i = 0; i < 50; ++i) {
+    p.proxy->mouseMove(i, -i);
+  }
+  QCOMPARE(p.events.interval, .004);
+  QVERIFY(p.stream->take().isEmpty());
+  p.events.tick();
+  QCOMPARE(p.stream->take(), "DMMV" + QByteArray::fromHex("0031 ffcf"));
+  p.proxy->mouseMove(5, 6);
+  p.proxy->mouseMove(7, 8);
+  p.proxy->mouseDown(1);
+  QCOMPARE(p.stream->take(), "DMMV" + QByteArray::fromHex("0007 0008") + "DMDN\x01");
+  QVERIFY(!p.events.callback);
+  p.proxy->mouseMove(9, -2);
+  QVERIFY(p.proxy->leave());
+  QCOMPARE(p.stream->take(), "DMMV" + QByteArray::fromHex("0009 fffe") + "COUT");
+  p.events.tick();
+  QVERIFY(p.stream->take().isEmpty());
+  p.proxy->mouseMove(1, 2);
+  p.proxy.reset();
+  QVERIFY(!p.events.callback);
+}
+
+void ClientProxyTests::immediateMotion()
+{
+  const auto previous = qgetenv("DESKFLOW_MOUSE_PACE_MS");
+  qputenv("DESKFLOW_MOUSE_PACE_MS", "0");
+  ProxyUnderTest p(9);
+  previous.isNull() ? qunsetenv("DESKFLOW_MOUSE_PACE_MS") : qputenv("DESKFLOW_MOUSE_PACE_MS", previous);
+  p.proxy->mouseMove(2, 1);
+  QCOMPARE(p.stream->take(), "DMMV" + QByteArray::fromHex("0002 0001"));
+  QVERIFY(!p.events.callback);
 }
 
 QTEST_MAIN(ClientProxyTests)

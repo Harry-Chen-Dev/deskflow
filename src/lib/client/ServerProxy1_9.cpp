@@ -10,6 +10,12 @@
 #include "deskflow/ProtocolTypes.h"
 #include "deskflow/ProtocolUtil.h"
 
+ServerProxy::ConnectionResult ServerProxy1_9::handleMessage(const uint8_t *code)
+{
+  // CALV is still acknowledged by the parser. Inputs need no application-level ACK.
+  return parseMessage(code);
+}
+
 void ServerProxy1_9::sendInfo(const ClientInfo &info)
 {
   // DINF triggers ready/shape-changed on the primary. Publish the matching snapshot first.

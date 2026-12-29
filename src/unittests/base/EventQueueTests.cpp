@@ -64,4 +64,18 @@ void EventQueueTests::waitForReady_loopSignalledBeforeWait_returns()
   events.waitForReady();
 }
 
+void EventQueueTests::timerRunsDuringInputBacklog()
+{
+  EventQueue events;
+  auto *timer = events.newOneShotTimer(.001, nullptr);
+  bool fired = false;
+  events.addHandler(EventTypes::Timer, timer, [&](const Event &) { fired = true; });
+  events.addEvent(Event(EventTypes::Quit));
+  QTest::qSleep(5);
+  events.loop();
+  events.removeHandler(EventTypes::Timer, timer);
+  events.deleteTimer(timer);
+  QVERIFY(fired);
+}
+
 QTEST_MAIN(EventQueueTests)

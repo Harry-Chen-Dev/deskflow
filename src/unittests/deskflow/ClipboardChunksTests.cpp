@@ -6,6 +6,8 @@
  */
 
 #include "ClipboardChunksTests.h"
+#include "ManualTimerQueue.h"
+#include "deskflow/StreamChunker.h"
 
 #include "deskflow/ClipboardChunk.h"
 #include "deskflow/ProtocolTypes.h"
@@ -96,6 +98,11 @@ private:
 class BufferWriteStream : public deskflow::IStream
 {
 public:
+  uint32_t pendingWriteSize() const override
+  {
+    return backlog;
+  }
+  uint32_t backlog = 0;
   const std::string &str() const
   {
     return m_buffer;
@@ -164,6 +171,39 @@ std::string encodeClipboardMsg(ClipboardID id, uint32_t seq, uint8_t mark, const
 void ClipboardChunksTests::initTestCase()
 {
   m_log.setFilter(LogLevel::Level::Debug);
+}
+
+void ClipboardChunksTests::pacedTransfer()
+{
+  ManualTimerQueue queue;
+  BufferWriteStream stream;
+  const std::string block(32768, 'x');
+  auto message = [](int seq, auto mark, const std::string &data) {
+    return "DCLP" + encodeClipboardMsg(0, seq, mark, data);
+  };
+  {
+    StreamChunker chunker(&queue, &stream);
+    chunker.sendClipboard(block + block + "old", 0, 1);
+    QVERIFY(stream.str().empty());
+    queue.tick();
+    auto expected = message(1, ChunkType::DataStart, "65539") + message(1, ChunkType::DataChunk, block);
+    QCOMPARE(stream.str(), expected);
+    stream.backlog = 32768;
+    queue.tick();
+    QCOMPARE(stream.str(), expected);
+    stream.backlog = 0;
+    chunker.sendClipboard(block + "new", 0, 2);
+    queue.tick();
+    expected += message(2, ChunkType::DataStart, "32771") + message(2, ChunkType::DataChunk, block);
+    QCOMPARE(stream.str(), expected);
+    queue.tick();
+    expected += message(2, ChunkType::DataChunk, "new") + message(2, ChunkType::DataEnd, "");
+    QCOMPARE(stream.str(), expected);
+    QVERIFY(!queue.callback);
+    chunker.sendClipboard(block, 0, 3);
+    QVERIFY(queue.callback);
+  }
+  QVERIFY(!queue.callback);
 }
 
 void ClipboardChunksTests::startFormatData()

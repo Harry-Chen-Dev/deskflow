@@ -34,11 +34,19 @@ class IEventQueue;
 class Thread;
 class TCPSocket;
 
+//! Secondary endpoint consumed by the protocol parsers.
+class IServerProxyClient : public IClient
+{
+public:
+  virtual void handshakeComplete() = 0;
+  virtual size_t getMaximumClipboardReceiveSizeBytes() const = 0;
+};
+
 //! Deskflow client
 /*!
 This class implements the top-level client algorithms for deskflow.
 */
-class Client : public IClient
+class Client : public IServerProxyClient
 {
 public:
   class DisconnectRequest : public EventData
@@ -130,7 +138,7 @@ public:
   /*!
   Notifies the client that the connection handshake has completed.
   */
-  virtual void handshakeComplete();
+  void handshakeComplete() override;
 
   //@}
   //! @name accessors
@@ -161,7 +169,7 @@ public:
   {
     return m_resolvedAddressesCount;
   }
-  size_t getMaximumClipboardReceiveSizeBytes() const;
+  size_t getMaximumClipboardReceiveSizeBytes() const override;
 
   //@}
 

@@ -12,8 +12,9 @@
 #include "deskflow/ClipboardChunk.h"
 #include "deskflow/ClipboardTypes.h"
 #include "deskflow/KeyTypes.h"
+#include "deskflow/StreamChunker.h"
 
-class Client;
+class IServerProxyClient;
 class ClientInfo;
 class EventQueueTimer;
 class IClipboard;
@@ -36,7 +37,7 @@ public:
   Process messages from the server on \p stream and forward to
   \p client.
   */
-  ServerProxy(Client *client, deskflow::IStream *stream, IEventQueue *events);
+  ServerProxy(IServerProxyClient *client, deskflow::IStream *stream, IEventQueue *events);
   ServerProxy(ServerProxy const &) = delete;
   ServerProxy(ServerProxy &&) = delete;
   virtual ~ServerProxy();
@@ -61,11 +62,12 @@ protected:
     Disconnect
   };
 
-  Client *client() const
+  IServerProxyClient *client() const
   {
     return m_client;
   }
   virtual void sendInfo(const ClientInfo &);
+  virtual ConnectionResult handleMessage(const uint8_t *code);
   virtual ConnectionResult parseHandshakeMessage(const uint8_t *code);
   virtual ConnectionResult parseMessage(const uint8_t *code);
   void keyDown(uint16_t id, uint16_t mask, uint16_t button, const std::string &lang);
@@ -89,7 +91,6 @@ private:
 
   // event handlers
   void handleData();
-  ConnectionResult handleMessage(const uint8_t *code);
   void handleKeepAliveAlarm();
   void requestDisconnect(const char *message);
   void requestRefuseConnection(deskflow::core::ConnectionRefusal reason, const char *message);
@@ -114,7 +115,7 @@ private:
 private:
   using MessageParser = ConnectionResult (ServerProxy::*)(const uint8_t *);
 
-  Client *m_client = nullptr;
+  IServerProxyClient *m_client = nullptr;
   deskflow::IStream *m_stream = nullptr;
 
   uint32_t m_seqNum = 0;
@@ -137,4 +138,5 @@ private:
   IEventQueue *m_events = nullptr;
   std::string m_clipboardDataCached;
   ClipboardChunkAssemblyState m_clipboardChunkState;
+  StreamChunker m_chunker;
 };

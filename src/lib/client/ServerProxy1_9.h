@@ -14,5 +14,6 @@ public:
   using ServerProxy1_8::ServerProxy1_8;
 
 protected:
+  ConnectionResult handleMessage(const uint8_t *code) override;
   void sendInfo(const ClientInfo &info) override;
 };

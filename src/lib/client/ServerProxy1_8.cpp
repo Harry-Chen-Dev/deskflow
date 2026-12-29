@@ -16,7 +16,7 @@
 
 #include <QString>
 
-ServerProxy1_8::ServerProxy1_8(Client *client, deskflow::IStream *stream, IEventQueue *events)
+ServerProxy1_8::ServerProxy1_8(IServerProxyClient *client, deskflow::IStream *stream, IEventQueue *events)
     : ServerProxy1_7(client, stream, events)
 {
 }

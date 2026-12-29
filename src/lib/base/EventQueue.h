@@ -111,6 +111,7 @@ private:
   EventIDList m_oldEventIDs;
 
   // timers
+  bool m_lastWasTimer = false;
   Stopwatch m_time;
   Timers m_timers;
   TimerQueue m_timerQueue;

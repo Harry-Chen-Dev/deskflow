@@ -16,7 +16,7 @@
 class ServerProxy1_8 : public ServerProxy1_7
 {
 public:
-  ServerProxy1_8(Client *client, deskflow::IStream *stream, IEventQueue *events);
+  ServerProxy1_8(IServerProxyClient *client, deskflow::IStream *stream, IEventQueue *events);
   ~ServerProxy1_8() override = default;
 
 protected:

@@ -28,10 +28,11 @@
 #include "platform/MSWindowsKeyState.h"
 #include "platform/MSWindowsScreenSaver.h"
 
+#include <QtGlobal>
 #include <Shlobj.h>
-#include <shellscalingapi.h>
 #include <algorithm>
 #include <comutil.h>
+#include <shellscalingapi.h>
 #include <string.h>
 
 // suppress warning about GetVersionEx, which is used indirectly in this
@@ -212,6 +213,7 @@ void MSWindowsComputer::disable()
   if (m_isPrimary) {
     // disable hooks
     m_hook.setMode(kHOOK_DISABLE);
+    setRawMouse(false);
 
     // enable special key sequences on win95 family
     enableSpecialKeys(true);
@@ -244,6 +246,8 @@ void MSWindowsComputer::enter()
 
     // watch jump zones
     m_hook.setMode(kHOOK_WATCH_JUMP_ZONE);
+
+    setRawMouse(false);
 
     // all messages prior to now are invalid
     nextMark();
@@ -304,6 +308,7 @@ void MSWindowsComputer::leave()
     // reflected in the internal keyboard state.
     m_keyState->saveModifiers();
 
+    setRawMouse(true);
     m_hook.setMode(kHOOK_RELAY_EVENTS);
 
     m_primaryKeyDownList.clear();
@@ -884,6 +889,13 @@ bool MSWindowsComputer::onPreDispatch(HWND hwnd, UINT message, WPARAM wParam, LP
 bool MSWindowsComputer::onPreDispatchPrimary(HWND, UINT message, WPARAM wParam, LPARAM lParam)
 {
   LOG_VERBOSE("handling pre-dispatch primary");
+#ifdef _WIN64
+  // Posted hook controls can be dispatched before pending WM_INPUT messages.
+  if (m_rawMouse &&
+      (message == DESKFLOW_MSG_MOUSE_BUTTON || message == DESKFLOW_MSG_MOUSE_WHEEL || message == DESKFLOW_MSG_KEY)) {
+    readRawMouse(nullptr);
+  }
+#endif
 
   // handle event
   switch (message) {
@@ -936,6 +948,12 @@ bool MSWindowsComputer::onPreDispatchPrimary(HWND, UINT message, WPARAM wParam, 
 bool MSWindowsComputer::onEvent(HWND, UINT msg, WPARAM wParam, LPARAM lParam, LRESULT *result)
 {
   switch (msg) {
+
+  case WM_INPUT:
+    if (m_rawMouse) {
+      readRawMouse(reinterpret_cast<HRAWINPUT>(lParam));
+    }
+    return false; // DefWindowProc releases foreground raw input.
 
   case WM_CLIPBOARDUPDATE: {
     DWORD clipboardSequenceNumber = GetClipboardSequenceNumber();
@@ -1275,6 +1293,82 @@ bool MSWindowsComputer::onMouseMove(int32_t mx, int32_t my)
   return true;
 }
 
+void MSWindowsComputer::setRawMouse(bool enable)
+{
+  if (enable == m_rawMouse ||
+      (enable && (!m_useHooks || qEnvironmentVariableIntValue("DESKFLOW_WIN_LEGACY_HOOK") == 1))) {
+    return;
+  }
+  RAWINPUTDEVICE mouse{
+      0x01, 0x02, static_cast<DWORD>(enable ? RIDEV_INPUTSINK : RIDEV_REMOVE), enable ? m_window : nullptr
+  };
+  if (!RegisterRawInputDevices(&mouse, 1, sizeof(mouse))) {
+    LOG_WARN("raw mouse registration failed (%lu), using legacy hook", GetLastError());
+    enable = false;
+  }
+  m_rawMouse = enable;
+  m_hook.setRawMouse(enable);
+  LOG_DEBUG("raw mouse relay %s", enable ? "enabled" : "disabled");
+}
+
+void MSWindowsComputer::readRawMouse(HRAWINPUT current)
+{
+  int64_t dx = 0, dy = 0;
+  bool fallback = false;
+  auto collect = [&](const RAWINPUT &input) {
+    if (input.header.dwType != RIM_TYPEMOUSE) {
+      return;
+    }
+    const auto &mouse = input.data.mouse;
+    if (mouse.usFlags & MOUSE_MOVE_ABSOLUTE) {
+      fallback = true; // Tablet or remote desktop. Keep the legacy absolute hook usable.
+      return;
+    }
+    dx += mouse.lLastX;
+    dy += mouse.lLastY;
+  };
+
+  // GetMessage already removed this WM_INPUT from the buffer.
+  if (current) {
+    RAWINPUT first{};
+    UINT size = sizeof(first);
+    if (GetRawInputData(current, RID_INPUT, &first, &size, sizeof(RAWINPUTHEADER)) == UINT(-1)) {
+      setRawMouse(false);
+      return;
+    }
+    collect(first);
+  }
+
+#ifdef _WIN64
+  // Bound the work per dispatch even if a device never stops producing samples.
+  // 32-bit processes use individual reads to avoid the WoW64 RAWINPUT layout mismatch.
+  alignas(8) BYTE buffer[16384];
+  for (int batch = 0; batch < 4; ++batch) {
+    auto *input = reinterpret_cast<RAWINPUT *>(buffer);
+    UINT size = sizeof(buffer);
+    const UINT count = GetRawInputBuffer(input, &size, sizeof(RAWINPUTHEADER));
+    if (count == UINT(-1)) {
+      fallback = true;
+      break;
+    }
+    if (count == 0) {
+      break;
+    }
+    for (UINT i = 0; i < count; ++i) {
+      collect(*input);
+      input = NEXTRAWINPUTBLOCK(input);
+    }
+  }
+#endif
+  if (!m_isOnComputer && !ignore() && (dx || dy)) {
+    auto delta = [](int64_t value) { return static_cast<int32_t>(std::clamp<int64_t>(value, INT32_MIN, INT32_MAX)); };
+    sendEvent(EventTypes::PrimaryComputerMotionOnSecondary, MotionInfo::alloc(delta(dx), delta(dy)));
+  }
+  if (fallback) {
+    setRawMouse(false);
+  }
+}
+
 bool MSWindowsComputer::onMouseWheel(int32_t xDelta, int32_t yDelta)
 {
   // ignore message if posted prior to last mark change
@@ -1461,8 +1555,8 @@ BOOL CALLBACK collectMonitor(HMONITOR monitor, HDC, LPRECT, LPARAM param)
     m.scaleMilli = static_cast<uint16_t>((dx * 1000 + 48) / 96);
   }
   if (auto dc = CreateDCW(L"DISPLAY", info.szDevice, nullptr, nullptr)) {
-    m.widthMm = std::max(0, GetDeviceCaps(dc, HORZSIZE));
-    m.heightMm = std::max(0, GetDeviceCaps(dc, VERTSIZE));
+    m.widthMm = std::max<int>(0, GetDeviceCaps(dc, HORZSIZE));
+    m.heightMm = std::max<int>(0, GetDeviceCaps(dc, VERTSIZE));
     DeleteDC(dc);
   }
   return TRUE;
