@@ -10,7 +10,9 @@
 
 #include "base/EventQueue.h"
 
-#include <IOKit/hidsystem/IOHIDLib.h>
+#define SHIFT_ID_L kKeyShift_L
+#define SHIFT_ID_R kKeyShift_R
+#define SHIFT_BUTTON 57
 #define A_CHAR_ID 0x00000061
 #define A_CHAR_BUTTON 001
 
@@ -60,33 +62,17 @@ void OSXKeyStateTests::fakePollShift()
   OSXKeyState keyState(&eventQueue, keyMap, {"en"}, true);
   keyState.updateKeyMap();
 
-  // NX_FLAGSCHANGED preserves the side in the HID flags. Carbon GetKeys can
-  // report both sides as left Shift, and another event can reset it before a fixed sleep ends.
-  auto hasShift = [](CGEventFlags side) {
-    const auto flags = CGEventSourceFlagsState(kCGEventSourceStateHIDSystemState);
-    return (flags & (kCGEventFlagMaskShift | NX_DEVICELSHIFTKEYMASK | NX_DEVICERSHIFTKEYMASK)) ==
-           (side ? (kCGEventFlagMaskShift | side) : 0);
-  };
-  for (auto [key, side] :
-       {std::pair{kKeyShift_L, NX_DEVICELSHIFTKEYMASK}, std::pair{kKeyShift_R, NX_DEVICERSHIFTKEYMASK}}) {
-    // A physical input event can replace the synthetic modifier state between
-    // posting and polling. Always release before retrying or reporting failure.
-    QVERIFY(QTest::qWaitFor([&] { return hasShift(0); }, 500));
-    bool pressed = false;
-    for (int attempt = 0; !pressed && attempt < 3; ++attempt) {
-      keyState.fakeKeyDown(key, 0, 1, "en");
-      QDeadlineTimer deadline(150);
-      do {
-        pressed = hasShift(side);
-        if (!pressed) {
-          QThread::usleep(250);
-        }
-      } while (!pressed && !deadline.hasExpired());
-      keyState.fakeKeyUp(1);
-      QVERIFY(QTest::qWaitFor([&] { return hasShift(0); }, 500));
-    }
-    QVERIFY(pressed);
-  }
+  keyState.fakeKeyDown(SHIFT_ID_L, 0, 1, "en");
+  QVERIFY(isKeyPressed(keyState, SHIFT_BUTTON));
+
+  keyState.fakeKeyUp(1);
+  QVERIFY(!isKeyPressed(keyState, SHIFT_BUTTON));
+
+  keyState.fakeKeyDown(SHIFT_ID_R, 0, 2, "en");
+  QVERIFY(isKeyPressed(keyState, SHIFT_BUTTON));
+
+  keyState.fakeKeyUp(2);
+  QVERIFY(!isKeyPressed(keyState, SHIFT_BUTTON));
 }
 
 void OSXKeyStateTests::fakePollChar()
@@ -97,10 +83,10 @@ void OSXKeyStateTests::fakePollChar()
   keyState.updateKeyMap();
 
   keyState.fakeKeyDown(A_CHAR_ID, 0, 1, "en");
-  const bool pressed = QTest::qWaitFor([&] { return isKeyPressed(keyState, A_CHAR_BUTTON); }, 1000);
+  QVERIFY(isKeyPressed(keyState, A_CHAR_BUTTON));
+
   keyState.fakeKeyUp(1);
-  QVERIFY(QTest::qWaitFor([&] { return !isKeyPressed(keyState, A_CHAR_BUTTON); }, 1000));
-  QVERIFY(pressed);
+  QVERIFY(!isKeyPressed(keyState, A_CHAR_BUTTON));
 
   // HACK: delete the key in case it was typed into a text editor.
   // we should really set focus to an invisible window.
@@ -116,10 +102,10 @@ void OSXKeyStateTests::fakePollCharWithModifier()
   keyState.updateKeyMap();
 
   keyState.fakeKeyDown(A_CHAR_ID, KeyModifierShift, 1, "en");
-  const bool pressed = QTest::qWaitFor([&] { return isKeyPressed(keyState, A_CHAR_BUTTON); }, 1000);
+  QVERIFY(isKeyPressed(keyState, A_CHAR_BUTTON));
+
   keyState.fakeKeyUp(1);
-  QVERIFY(QTest::qWaitFor([&] { return !isKeyPressed(keyState, A_CHAR_BUTTON); }, 1000));
-  QVERIFY(pressed);
+  QVERIFY(!isKeyPressed(keyState, A_CHAR_BUTTON));
 
   // HACK: delete the key in case it was typed into a text editor.
   // we should really set focus to an invisible window.
@@ -129,6 +115,9 @@ void OSXKeyStateTests::fakePollCharWithModifier()
 
 bool OSXKeyStateTests::isKeyPressed(const OSXKeyState &keyState, KeyButton button)
 {
+  // HACK: allow os to realize key state changes.
+  Arch::sleep(.2);
+
   IKeyState::KeyButtonSet pressed;
   keyState.pollPressedKeys(pressed);
 

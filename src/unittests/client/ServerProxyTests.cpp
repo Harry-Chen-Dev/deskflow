@@ -14,6 +14,7 @@
 #include "client/ServerProxy1_9.h"
 #include "deskflow/AppUtil.h"
 #include "deskflow/ProtocolTypes.h"
+#include "deskflow/ProtocolUtil.h"
 #include "io/IStream.h"
 #include "server/ClientProxy1_9.h"
 #include <QScopeGuard>
@@ -558,13 +559,51 @@ void ServerProxyTests::udpControlOrdering()
   sender.enter(5, 6, 2, 0, false);
   QVERIFY(toSecondary());
 
-  // Simulate a path that goes silent after successful activation.
+  // Lose the final datagram (seq 4) after the mouse stops. One reliable
+  // repair must suffice, even if that old datagram later arrives.
+  client.input.clear();
   sender.mouseMove(70, 71);
   QVERIFY(primary.tick(1.));
+  QVERIFY(tx->written.isEmpty());
   QVERIFY(primary.tick(1.));
-  QVERIFY(tx->written.startsWith("CUDP"));
-  QVERIFY(tx->written.endsWith("DMMV" + QByteArray::fromHex("0046 0047")));
+  QVERIFY(tx->written.startsWith("CUDP\x02"));
+  QVERIFY(tx->written.contains("DMMV" + QByteArray::fromHex("0046 0047")));
   QVERIFY(toSecondary());
+  QVERIFY(secondary.tick(.002));
+  QCOMPARE(client.input, QStringList{"move 70 71"});
+  QVERIFY(primary.tick(1.));
+  QVERIFY(tx->written.isEmpty());
+
+  // No click or keepalive is needed to unblock the next UDP movement.
+  sender.mouseMove(71, 72);
+  QVERIFY(tx->written.isEmpty());
+  QTRY_VERIFY_WITH_TIMEOUT(
+      ([&] {
+        secondary.tick(.002);
+        return client.input.size() == 2;
+      }()),
+      300
+  );
+  QCOMPARE(client.input.back(), "move 71 72");
+
+  // Leave exactly eight moves outstanding (seq 6..13). A delayed ACK for
+  // seq 5 buys another window, but a duplicate ACK is not progress.
+  for (int i = 0; i < 8; ++i) {
+    sender.mouseMove(80 + i, 81 + i);
+  }
+  QVERIFY(primary.tick(1.));
+  ProtocolUtil::writeUdpState(&rx, UdpState::Ready, 5);
+  QVERIFY(toPrimary());
+  QVERIFY(primary.tick(1.));
+  QVERIFY(tx->written.isEmpty());
+  ProtocolUtil::writeUdpState(&rx, UdpState::Ready, 5);
+  QVERIFY(toPrimary());
+  QVERIFY(primary.tick(1.));
+  QVERIFY(tx->written.startsWith(QByteArray("CUDP\0", 5)));
+  QVERIFY(tx->written.endsWith("DMMV" + QByteArray::fromHex("0057 0058")));
+  QVERIFY(toSecondary());
+  QCOMPARE(client.input.back(), "move 87 88");
+  QVERIFY(!primary.tick(1.));
   QVERIFY(!secondary.tick(.002));
   QVERIFY(!loop.callback);
   sender.mouseMove(9, 8);

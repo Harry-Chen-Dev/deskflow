@@ -289,7 +289,9 @@ void Server::adoptClient(BaseClientProxy *client)
   if (auto *proxy = dynamic_cast<ClientProxy1_9 *>(client)) {
     if (!UdpMotionChannel::disabled() && proxy->getStream()->isSecureReady()) {
       if (!m_udpServer) {
-        m_udpServer = std::make_shared<UdpMotionServer>(*m_events);
+        const int port = m_config->getDeskflowAddress().getPort();
+        m_udpServer =
+            std::make_shared<UdpMotionServer>(*m_events, port > 0 ? static_cast<uint16_t>(port) : kDefaultPort);
       }
       proxy->setupUdp(m_udpServer);
     } else {

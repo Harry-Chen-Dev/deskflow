@@ -472,6 +472,7 @@ ArchNetAddress ArchNetworkBSD::newAnyAddr(AddressFamily family)
     auto *ipAddr = TYPED_ADDR(struct sockaddr_in6, addr);
     ipAddr->sin6_family = AF_INET6;
     ipAddr->sin6_port = 0;
+    ipAddr->sin6_scope_id = 0;
     memcpy(&ipAddr->sin6_addr, &in6addr_any, sizeof(in6addr_any));
     addr->m_len = (socklen_t)sizeof(struct sockaddr_in6);
     break;
@@ -588,6 +589,9 @@ std::string ArchNetworkBSD::addrToString(ArchNetAddress addr)
     {
       std::scoped_lock lock{m_mutex};
       inet_ntop(AF_INET6, &ipAddr->sin6_addr, strAddr, INET6_ADDRSTRLEN);
+    }
+    if (ipAddr->sin6_scope_id) {
+      return std::string(strAddr) + "%" + std::to_string(ipAddr->sin6_scope_id);
     }
     return strAddr;
   }

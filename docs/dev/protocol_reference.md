@@ -305,6 +305,8 @@ The client sends `DMON` before each `DINF`, including display changes. The lengt
 
 After `DSOP` on TLS, the server may send `DUDP`. The length-prefixed string holds a 16-bit UDP port, a random 64-bit session ID and a fresh 32-byte key. The client probes the connected server address up to five times at 200 ms intervals. Each retry reuses the original encrypted probe. A verified probe pins the source endpoint for that session. The client verifies the returned ProbeAck. Both sides confirm readiness over TLS before switching motion delivery. The server removes the route on disconnect.
 
+The shared UDP listener prefers the configured TCP port (default 24800). If the UDP port is busy, the OS selects a free port and the server advertises it in `DUDP`. Link-local IPv6 addresses retain their scope. The server polls for probes every 10 ms only while sessions await confirmation.
+
 | UDP byte offsets | Contents |
 |---|---|
 | 0–3 | ASCII `DU`, version 1, type (1 Probe, 2 ProbeAck, 3 absolute motion) |
@@ -316,6 +318,8 @@ After `DSOP` on TLS, the server may send `DUDP`. The length-prefixed string hold
 Bytes 0–19 are authenticated as additional data. The 12-byte nonce consists of a 32-bit sender direction (1 server, 2 client) and the 64-bit sequence. Receivers advance the replay window only after authentication and deliver the newest position in each batch.
 
 `CUDP` carries an 8-bit state and a 64-bit sequence. State 1 confirms readiness with sequence zero. The client also reports the highest received sequence at most four times per second when motion arrives. State 2 precedes an authoritative TCP `DMMV` and the corresponding control. Its sequence covers all earlier UDP moves. Both sides increment a counter modulo 256 for each such correction. The encrypted flags byte carries this counter so a later datagram can wait for a delayed click, key or screen switch. Relative moves stay on TCP. State 0 ends the UDP session. Probe timeout, socket failure or stalled delivery leaves the TCP connection usable.
+
+Once per second, the server checks how many moves from the previous sample still lack an acknowledgement or TCP correction. For one through seven moves it repairs the position over TCP and keeps UDP active. A single server-to-client `CNOP` after this standalone correction ends the ordering barrier without requiring a click or a reply. For eight or more moves, the server switches to TCP only if the acknowledgement sequence has also stopped advancing for the full interval.
 
 ### Comparing configurations
 

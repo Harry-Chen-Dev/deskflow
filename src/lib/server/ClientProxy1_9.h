@@ -47,7 +47,7 @@ private:
   void cancelMotionTimer();
   void flushMotion();
   void sendMotion();
-  void alignMotion();
+  void alignMotion(bool controlFollows = true);
   void udpTimeout();
   void fallback();
   bool receiveUdpState();
@@ -56,6 +56,7 @@ private:
   uint64_t m_sessionId = 0;
   uint64_t m_udpSent = 0;
   uint64_t m_acknowledged = 0;
+  uint64_t m_previousAck = 0;
   uint64_t m_checked = 0;
   uint64_t m_corrected = 0;
   uint8_t m_epoch = 0;

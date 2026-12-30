@@ -647,6 +647,7 @@ ArchNetAddress ArchNetworkWinsock::newAnyAddr(AddressFamily family)
     struct sockaddr_in6 *ipAddr = TYPED_ADDR(struct sockaddr_in6, addr);
     ipAddr->sin6_family = AF_INET6;
     ipAddr->sin6_port = 0;
+    ipAddr->sin6_scope_id = 0;
     memcpy(&ipAddr->sin6_addr, &in6addr_any, sizeof(in6addr_any));
     break;
   }
@@ -736,6 +737,9 @@ std::string ArchNetworkWinsock::addrToString(ArchNetAddress addr)
     char strAddr[INET6_ADDRSTRLEN];
     struct sockaddr_in6 *ipAddr = TYPED_ADDR(struct sockaddr_in6, addr);
     inet_ntop(AF_INET6, &ipAddr->sin6_addr, strAddr, INET6_ADDRSTRLEN);
+    if (ipAddr->sin6_scope_id) {
+      return std::string(strAddr) + "%" + std::to_string(ipAddr->sin6_scope_id);
+    }
     return strAddr;
   }
 

@@ -81,12 +81,19 @@ void ClientProxy1_9::fallback()
 
 void ClientProxy1_9::udpTimeout()
 {
-  // A path may go silent after a successful probe. Progress reports use
-  // the reliable stream at most four times per second, never per input.
-  if (m_checked > m_acknowledged && m_checked > m_corrected) {
-    fallback();
-    return;
+  // Only count packets outstanding at the previous tick. A lost final
+  // position will never be superseded while the mouse is stationary.
+  constexpr uint64_t fallbackThreshold = 8;
+  const auto delivered = std::max(m_acknowledged, m_corrected);
+  if (m_checked > delivered) {
+    if (m_checked - delivered < fallbackThreshold) {
+      alignMotion(false);
+    } else if (m_acknowledged == m_previousAck) {
+      fallback();
+      return;
+    }
   }
+  m_previousAck = m_acknowledged;
   m_checked = m_udpSent;
 }
 
@@ -167,7 +174,7 @@ void ClientProxy1_9::sendMotion()
   }
 }
 
-void ClientProxy1_9::alignMotion()
+void ClientProxy1_9::alignMotion(bool controlFollows)
 {
   if (!m_udpActive) {
     flushMotion();
@@ -181,6 +188,11 @@ void ClientProxy1_9::alignMotion()
     ProtocolUtil::writeUdpState(getStream(), UdpState::Fence, m_udpSent);
     ++m_epoch;
     ClientProxy1_8::mouseMove(m_lastX, m_lastY);
+    if (!controlFollows) {
+      // End a standalone correction. Otherwise the receiver would hold
+      // subsequent UDP motion waiting for a click that never follows.
+      ProtocolUtil::writef(getStream(), kMsgCNoop);
+    }
   }
 }
 

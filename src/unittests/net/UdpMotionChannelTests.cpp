@@ -10,6 +10,7 @@
 #include "net/UdpMotionChannel.h"
 
 #include <QNetworkDatagram>
+#include <QNetworkInterface>
 #include <QTest>
 #include <QUdpSocket>
 #include <QtEndian>
@@ -109,6 +110,63 @@ private Q_SLOTS:
     QCOMPARE(receiver.lastRxSeq(), 3u);
   }
 
+  void preferredPort()
+  {
+    ManualTimerQueue firstEvents, secondEvents;
+    UdpMotionServer first(firstEvents, 0);
+    const auto occupied = first.addSession();
+    QVERIFY(occupied && occupied->port);
+    UdpMotionServer second(secondEvents, occupied->port);
+    const auto fallback = second.addSession();
+    QVERIFY(fallback && fallback->port && fallback->port != occupied->port);
+    first.removeSession(occupied->sessionId);
+    second.removeSession(fallback->sessionId);
+    const auto preferred = second.addSession();
+    QVERIFY(preferred);
+    QCOMPARE(preferred->port, occupied->port);
+  }
+
+#ifdef Q_OS_MACOS
+  void scopedLoopback()
+  {
+    // macOS assigns a link-local IPv6 address to lo0. Exercise both the
+    // interface name and the numeric scope used by the resolved TLS peer.
+    const auto loop = QNetworkInterface::interfaceFromName("lo0");
+    for (const auto &entry : loop.addressEntries()) {
+      auto ip = entry.ip();
+      if (ip.protocol() != QAbstractSocket::IPv6Protocol || !ip.isLinkLocal()) {
+        continue;
+      }
+      ManualTimerQueue events;
+      UdpMotionServer server(events, 0);
+      for (const auto &scope : {loop.name(), QString::number(loop.index())}) {
+        ip.setScopeId(scope);
+        const auto setup = server.addSession();
+        QVERIFY(setup);
+        UdpMotionClient client(*setup, ip.toString().toStdString());
+        QVERIFY(client.state() != State::Failed);
+        QTRY_VERIFY_WITH_TIMEOUT(
+            ([&] {
+              events.tick();
+              client.poll();
+              return client.state() == State::Ready;
+            }()),
+            1000
+        );
+        QVERIFY(server.confirm(setup->sessionId));
+        QVERIFY(!events.callback);
+        QVERIFY(server.sendMove(setup->sessionId, 17, -18, 0));
+        std::optional<Channel::Message> latest;
+        QTRY_VERIFY_WITH_TIMEOUT(latest || (latest = client.poll()), 300);
+        QCOMPARE(latest->x, 17);
+        QCOMPARE(latest->y, -18);
+      }
+      return;
+    }
+    QSKIP("No link-local IPv6 loopback address");
+  }
+#endif
+
   void sharedLoopback()
   {
     ManualTimerQueue events;
@@ -131,7 +189,9 @@ private Q_SLOTS:
     );
     QVERIFY(!server.sendMove(first->sessionId, 1, 2, 0));
     QVERIFY(server.confirm(first->sessionId));
+    QVERIFY(events.callback);
     QVERIFY(server.confirm(second->sessionId));
+    QVERIFY(!events.callback);
     QVERIFY(server.sendMove(first->sessionId, 33, -44, 0));
     QVERIFY(server.sendMove(second->sessionId, -50, 51, 0));
     std::optional<Channel::Message> latest;
@@ -143,7 +203,15 @@ private Q_SLOTS:
     server.removeSession(first->sessionId);
     QVERIFY(!server.sendMove(first->sessionId, 0, 0, 0));
     QVERIFY(!server.confirm(first->sessionId));
+    QVERIFY(!events.callback);
+    const auto pending = server.addSession();
+    QVERIFY(pending);
+    QCOMPARE(pending->port, second->port);
     QVERIFY(events.callback);
+    QCOMPARE(events.interval, .010);
+    server.removeSession(pending->sessionId);
+    QVERIFY(!events.callback);
+    QVERIFY(server.sendMove(second->sessionId, 77, 88, 0));
     server.removeSession(second->sessionId);
     QVERIFY(!events.callback);
   }

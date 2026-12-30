@@ -7,10 +7,14 @@
 #ifdef _WIN32
 #include <winsock2.h>
 #include <ws2tcpip.h>
+
+// mstcpip.h depends on the Winsock definitions above.
+#include <mstcpip.h>
 #else
 #include <arpa/inet.h>
 #include <cerrno>
 #include <fcntl.h>
+#include <netdb.h>
 #include <sys/socket.h>
 #include <unistd.h>
 #endif
@@ -20,6 +24,7 @@
 #include "base/IEventQueue.h"
 #include "base/Log.h"
 
+#include <algorithm>
 #include <cstring>
 #include <map>
 
@@ -69,19 +74,25 @@ struct Endpoint
 
   bool parse(const std::string &ip, uint16_t port)
   {
-    auto *v4 = reinterpret_cast<sockaddr_in *>(&address);
-    if (inet_pton(AF_INET, ip.c_str(), &v4->sin_addr) == 1) {
-      v4->sin_family = AF_INET;
-      v4->sin_port = htons(port);
-      size = sizeof(*v4);
-      return true;
+    // Use the numeric address of the TLS peer, including its IPv6 zone.
+    // Never perform a second DNS lookup on the event thread.
+    addrinfo hints{};
+    hints.ai_family = AF_UNSPEC;
+    hints.ai_socktype = SOCK_DGRAM;
+    hints.ai_protocol = IPPROTO_UDP;
+    hints.ai_flags = AI_NUMERICHOST | AI_NUMERICSERV;
+    addrinfo *result = nullptr;
+    if (getaddrinfo(ip.c_str(), std::to_string(port).c_str(), &hints, &result) != 0) {
+      return false;
     }
-    auto *v6 = reinterpret_cast<sockaddr_in6 *>(&address);
-    if (inet_pton(AF_INET6, ip.c_str(), &v6->sin6_addr) == 1) {
-      v6->sin6_family = AF_INET6;
-      v6->sin6_port = htons(port);
-      size = sizeof(*v6);
-      return true;
+    const std::unique_ptr<addrinfo, decltype(&freeaddrinfo)> addresses(result, freeaddrinfo);
+    for (auto *entry = addresses.get(); entry; entry = entry->ai_next) {
+      if (entry->ai_addr && entry->ai_addrlen <= sizeof(address) &&
+          (entry->ai_family == AF_INET || entry->ai_family == AF_INET6)) {
+        std::memcpy(&address, entry->ai_addr, entry->ai_addrlen);
+        size = static_cast<Length>(entry->ai_addrlen);
+        return true;
+      }
     }
     return false;
   }
@@ -110,6 +121,11 @@ public:
     if (ioctlsocket(m_fd, FIONBIO, &enable) != 0) {
       return false;
     }
+    // An ICMP port-unreachable report belongs to one datagram, not the
+    // entire socket shared by all clients. Also tolerate it in drain().
+    BOOL off = FALSE;
+    DWORD returned = 0;
+    WSAIoctl(m_fd, SIO_UDP_CONNRESET, &off, sizeof(off), nullptr, 0, &returned, nullptr, nullptr);
 #else
     if (fcntl(m_fd, F_SETFL, O_NONBLOCK) < 0 || fcntl(m_fd, F_SETFD, FD_CLOEXEC) < 0) {
       return false;
@@ -120,7 +136,7 @@ public:
     return true;
   }
 
-  uint16_t listenOn(int family)
+  uint16_t listenOn(int family, uint16_t preferredPort)
   {
     if (!openSocket(family)) {
       return 0;
@@ -131,8 +147,21 @@ public:
     if (dual && setsockopt(m_fd, IPPROTO_IPV6, IPV6_V6ONLY, reinterpret_cast<const char *>(&off), sizeof(off)) != 0) {
       return 0;
     }
-    if (!local.parse(dual ? "::" : "0.0.0.0", 0) || ::bind(m_fd, local.addr(), local.size) != 0 ||
-        getsockname(m_fd, local.addr(), &local.size) != 0) {
+    const auto *any = dual ? "::" : "0.0.0.0";
+    if (!local.parse(any, preferredPort)) {
+      return 0;
+    }
+    if (::bind(m_fd, local.addr(), local.size) != 0) {
+#ifdef _WIN32
+      const bool inUse = WSAGetLastError() == WSAEADDRINUSE;
+#else
+      const bool inUse = errno == EADDRINUSE;
+#endif
+      if (!preferredPort || !inUse || !local.parse(any, 0) || ::bind(m_fd, local.addr(), local.size) != 0) {
+        return 0;
+      }
+    }
+    if (getsockname(m_fd, local.addr(), &local.size) != 0) {
       return 0;
     }
     return ntohs(
@@ -159,7 +188,7 @@ public:
       if (n < 0) {
 #ifdef _WIN32
         const int error = WSAGetLastError();
-        if (error == WSAEMSGSIZE || error == WSAEINTR) {
+        if (error == WSAEMSGSIZE || error == WSAEINTR || error == WSAECONNRESET) {
           continue;
         }
         return error == WSAEWOULDBLOCK;
@@ -224,14 +253,12 @@ struct UdpMotionServer::Impl
     Clock::time_point deadline = Clock::now() + 3s;
   };
 
-  explicit Impl(IEventQueue &queue) : events(queue)
+  Impl(IEventQueue &queue, uint16_t preferred) : events(queue), preferredPort(preferred)
   {
   }
 
-  void stop()
+  void stopPolling()
   {
-    socket.closeSocket();
-    port = 0;
     if (timer) {
       events.removeHandler(EventTypes::Timer, timer);
       events.deleteTimer(timer);
@@ -239,7 +266,21 @@ struct UdpMotionServer::Impl
     }
   }
 
+  void releaseIdleResources()
+  {
+    // Confirmed routes only send. Keep the bound port for them, but only
+    // poll while a pending route can still receive a probe.
+    if (timer && std::ranges::all_of(routes, [](const auto &entry) { return entry.second.active; })) {
+      stopPolling();
+    }
+    if (routes.empty()) {
+      socket.closeSocket();
+      port = 0;
+    }
+  }
+
   IEventQueue &events;
+  const uint16_t preferredPort;
   EventQueueTimer *timer = nullptr;
   DatagramSocket socket;
   uint16_t port = 0;
@@ -247,13 +288,14 @@ struct UdpMotionServer::Impl
   Counters stats;
 };
 
-UdpMotionServer::UdpMotionServer(IEventQueue &events) : m_impl(std::make_unique<Impl>(events))
+UdpMotionServer::UdpMotionServer(IEventQueue &events, uint16_t preferredPort)
+    : m_impl(std::make_unique<Impl>(events, preferredPort))
 {
 }
 
 UdpMotionServer::~UdpMotionServer()
 {
-  m_impl->stop();
+  m_impl->stopPolling();
 }
 
 std::optional<Channel::Setup> UdpMotionServer::addSession()
@@ -263,18 +305,20 @@ std::optional<Channel::Setup> UdpMotionServer::addSession()
   }
   auto &s = *m_impl;
   if (!s.port) {
-    s.port = s.socket.listenOn(AF_INET6);
+    s.port = s.socket.listenOn(AF_INET6, s.preferredPort);
     if (!s.port) {
-      s.port = s.socket.listenOn(AF_INET);
+      s.port = s.socket.listenOn(AF_INET, s.preferredPort);
     }
   }
   auto setup = Channel::Setup::generate(s.port);
   if (!setup || s.routes.contains(setup->sessionId)) {
+    s.releaseIdleResources();
     return std::nullopt;
   }
   auto it = s.routes.try_emplace(setup->sessionId, *setup).first;
   if (!it->second.channel.handshake()) {
     s.routes.erase(it);
+    s.releaseIdleResources();
     return std::nullopt;
   }
   if (!s.timer) {
@@ -288,20 +332,25 @@ void UdpMotionServer::removeSession(uint64_t id)
 {
   auto &s = *m_impl;
   s.routes.erase(id);
-  if (s.routes.empty()) {
-    s.stop();
-  }
+  s.releaseIdleResources();
 }
 
 void UdpMotionServer::poll()
 {
   auto &s = *m_impl;
-  if (s.routes.empty()) {
+  if (!s.timer) {
     return;
   }
   const auto now = Clock::now();
   s.stats.report("server", now);
-  std::erase_if(s.routes, [now](const auto &entry) { return !entry.second.active && entry.second.deadline < now; });
+  if (std::erase_if(s.routes, [now](const auto &entry) {
+        return !entry.second.active && entry.second.deadline < now;
+      })) {
+    s.releaseIdleResources();
+    if (!s.timer) {
+      return;
+    }
+  }
   const bool ok = s.socket.drain([&](const Endpoint &peer, auto bytes) {
     const auto id = Channel::sessionId(bytes);
     if (!id) {
@@ -326,9 +375,7 @@ void UdpMotionServer::poll()
   if (!ok) {
     LOG_INFO("UDP listener unavailable, falling back to TCP");
     s.routes.clear();
-  }
-  if (s.routes.empty()) {
-    s.stop();
+    s.releaseIdleResources();
   }
 }
 
@@ -338,7 +385,10 @@ bool UdpMotionServer::confirm(uint64_t id)
   if (it == m_impl->routes.end() || !it->second.peer) {
     return false;
   }
-  it->second.active = true;
+  if (!it->second.active) {
+    it->second.active = true;
+    m_impl->releaseIdleResources();
+  }
   return true;
 }
 
@@ -354,6 +404,7 @@ std::optional<uint64_t> UdpMotionServer::sendMove(uint64_t id, int16_t x, int16_
     return std::nullopt;
   }
   ++m_impl->stats.totals.sent;
+  m_impl->stats.report("server", Clock::now());
   return route.channel.lastTxSeq();
 }
 

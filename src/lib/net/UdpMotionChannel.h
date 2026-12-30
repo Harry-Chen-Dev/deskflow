@@ -6,6 +6,8 @@
 
 #pragma once
 
+#include "deskflow/ProtocolTypes.h"
+
 #include <array>
 #include <chrono>
 #include <cstdint>
@@ -100,7 +102,7 @@ private:
 class UdpMotionServer
 {
 public:
-  explicit UdpMotionServer(IEventQueue &events);
+  explicit UdpMotionServer(IEventQueue &events, uint16_t preferredPort = kDefaultPort);
   ~UdpMotionServer();
 
   std::optional<UdpMotionChannel::Setup> addSession();

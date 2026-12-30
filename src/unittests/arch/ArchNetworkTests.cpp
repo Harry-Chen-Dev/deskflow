@@ -331,6 +331,7 @@ private Q_SLOTS:
     QTest::addColumn<QString>("literal");
     QTest::newRow("IPv4") << static_cast<int>(AddressFamily::INet) << QString("127.0.0.1");
     QTest::newRow("IPv6") << static_cast<int>(AddressFamily::INet6) << QString("::1");
+    QTest::newRow("scoped IPv6") << static_cast<int>(AddressFamily::INet6) << QString("fe80::1%1");
   }
 
   void copyAddr_preservesValueAndHasIndependentPort()
