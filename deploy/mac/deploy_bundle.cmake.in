@@ -1,0 +1,123 @@
+# SPDX-FileCopyrightText: (C) 2026 Deskflow Developers
+# SPDX-License-Identifier: MIT
+
+set(_app "${CMAKE_INSTALL_PREFIX}/@CMAKE_PROJECT_PROPER_NAME@.app")
+set(_deployqt "@DEPLOYQT@")
+set(_codesign_dev "@APPLE_CODESIGN_DEV@")
+
+set(_deploy_args
+  "${_app}"
+  "-executable=${_app}/Contents/MacOS/deskflow-core"
+)
+if(NOT "${_codesign_dev}" STREQUAL "")
+  list(APPEND _deploy_args
+    -hardened-runtime
+    -timestamp
+    "-codesign=${_codesign_dev}"
+  )
+endif()
+
+execute_process(COMMAND "${_deployqt}" ${_deploy_args})
+
+set(_bundle_modified FALSE)
+
+# Homebrew splits qtsvg out of qtbase, so macdeployqt may fail to resolve
+# @rpath/QtSvg.framework and exit before writing qt.conf.
+set(_qtsvg_dest "${_app}/Contents/Frameworks/QtSvg.framework")
+set(_svg_plugins
+  "${_app}/Contents/PlugIns/iconengines/libqsvgicon.dylib"
+  "${_app}/Contents/PlugIns/imageformats/libqsvg.dylib"
+)
+set(_has_svg_plugin FALSE)
+foreach(_plug IN LISTS _svg_plugins)
+  if(EXISTS "${_plug}")
+    set(_has_svg_plugin TRUE)
+  endif()
+endforeach()
+
+if(_has_svg_plugin AND NOT EXISTS "${_qtsvg_dest}")
+  set(_qtsvg_src "")
+  foreach(_candidate IN ITEMS
+    "/opt/homebrew/opt/qtsvg/lib/QtSvg.framework"
+    "/usr/local/opt/qtsvg/lib/QtSvg.framework"
+    "/opt/homebrew/lib/QtSvg.framework"
+    "/usr/local/lib/QtSvg.framework"
+  )
+    if(EXISTS "${_candidate}/Versions/A/QtSvg")
+      file(REAL_PATH "${_candidate}" _qtsvg_src)
+      break()
+    endif()
+  endforeach()
+
+  if(NOT "${_qtsvg_src}" STREQUAL "")
+    execute_process(
+      COMMAND /bin/cp -R "${_qtsvg_src}" "${_app}/Contents/Frameworks/"
+      RESULT_VARIABLE _cp_rc
+    )
+    if(_cp_rc EQUAL 0)
+      set(_qtsvg_bin "${_qtsvg_dest}/Versions/A/QtSvg")
+      execute_process(
+        COMMAND /usr/bin/install_name_tool -id
+          "@executable_path/../Frameworks/QtSvg.framework/Versions/A/QtSvg"
+          "${_qtsvg_bin}"
+      )
+      execute_process(
+        COMMAND /usr/bin/otool -L "${_qtsvg_bin}"
+        OUTPUT_VARIABLE _otool_out
+      )
+      foreach(_qtlib IN ITEMS QtCore QtGui QtWidgets)
+        string(REGEX MATCHALL "[^\t\r\n ]+/${_qtlib}\\.framework/Versions/A/${_qtlib}" _matches "${_otool_out}")
+        foreach(_dep IN LISTS _matches)
+          if(NOT "${_dep}" STREQUAL "@executable_path/../Frameworks/${_qtlib}.framework/Versions/A/${_qtlib}")
+            execute_process(
+              COMMAND /usr/bin/install_name_tool -change
+                "${_dep}"
+                "@executable_path/../Frameworks/${_qtlib}.framework/Versions/A/${_qtlib}"
+                "${_qtsvg_bin}"
+            )
+          endif()
+        endforeach()
+      endforeach()
+      foreach(_plug IN LISTS _svg_plugins)
+        if(EXISTS "${_plug}")
+          execute_process(
+            COMMAND /usr/bin/install_name_tool -change
+              "@rpath/QtSvg.framework/Versions/A/QtSvg"
+              "@executable_path/../Frameworks/QtSvg.framework/Versions/A/QtSvg"
+              "${_plug}"
+          )
+        endif()
+      endforeach()
+      set(_bundle_modified TRUE)
+    endif()
+  endif()
+endif()
+
+set(_qt_conf "${_app}/Contents/Resources/qt.conf")
+if(NOT EXISTS "${_qt_conf}")
+  file(WRITE "${_qt_conf}" "[Paths]\nPlugins = PlugIns\n")
+  set(_bundle_modified TRUE)
+endif()
+
+if(NOT "${_codesign_dev}" STREQUAL "")
+  if(_bundle_modified)
+    execute_process(
+      COMMAND /usr/bin/codesign --force --deep --options runtime --timestamp
+        --sign "${_codesign_dev}" "${_app}"
+      RESULT_VARIABLE _sign_rc
+    )
+    if(NOT _sign_rc EQUAL 0)
+      message(FATAL_ERROR "Failed to codesign ${_app}")
+    endif()
+  endif()
+else()
+  # Ad-hoc signatures cannot use hardened runtime without a real Team ID;
+  # otherwise macOS dyld rejects bundled frameworks with a Team ID mismatch.
+  execute_process(
+    COMMAND /usr/bin/codesign --force --deep --sign - "${_app}"
+    RESULT_VARIABLE _sign_rc
+  )
+  if(NOT _sign_rc EQUAL 0)
+    message(FATAL_ERROR "Failed to ad-hoc codesign ${_app}")
+  endif()
+endif()
